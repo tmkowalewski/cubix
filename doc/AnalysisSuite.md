@@ -53,13 +53,20 @@ Use one suite per target nucleus.
 
 **View → Analysis suite** opens the *Analysis Suite* tab in the tools panel, next to the WS Manager.
 
-To open a suite every time cubix starts, add this line to `.cubixrc`:
+cubix reopens the last suite at launch:
+- The suite open when cubix last quit is reopened. Its path is kept in `~/.cubix_last_suite`, written when a suite is opened or created.
+- **Close** forgets it, so a suite you closed stays closed at the next launch.
+- If the remembered suite was moved or deleted, cubix prints a warning and forgets it.
+
+To open a fixed suite instead, add this line to `.cubixrc`; it takes precedence over the remembered one:
 
 ```
 Default_Suite /path/to/MySuite/suite.json
 ```
 
 The default is `None`. The path may also be the suite's folder.
+
+To turn off reopening the last suite, add `Reopen_Last_Suite false` to `.cubixrc`.
 
 ---
 

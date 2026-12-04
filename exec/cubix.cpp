@@ -56,6 +56,7 @@ void print_splash_screen();
 TString CXWorkspace="";
 TString Default_WS="None";
 TString Default_Suite="None";
+Bool_t Reopen_Last_Suite=kTRUE;
 
 CXMainWindow *fCXMainWindow;
 
@@ -105,6 +106,10 @@ bool ReadCubixrc()
         }
         if(Key.EqualTo("Default_Suite",TString::kIgnoreCase) && arr->GetEntries()==2) {
             Default_Suite = gSystem->ExpandPathName(arr->Last()->GetName());
+        }
+        if(Key.EqualTo("Reopen_Last_Suite",TString::kIgnoreCase) && arr->GetEntries()==2) {
+            TString v = arr->Last()->GetName();
+            Reopen_Last_Suite = !(v.EqualTo("false",TString::kIgnoreCase) || v.EqualTo("no",TString::kIgnoreCase) || v=="0");
         }
         if(Key.EqualTo("Palette",TString::kIgnoreCase) && arr->GetEntries()==2) {
             gEnv->SetValue("CX_Palette",atoi(arr->Last()->GetName()));
@@ -170,7 +175,11 @@ int main(int argc, char **argv)
 
     if(CXWorkspace !="") fCXMainWindow->SetWorkSpaceDirectory(CXWorkspace);
     if(Default_WS != "None") fCXMainWindow->LoadWorkSpace(Default_WS);
-    if(Default_Suite != "None" && fCXMainWindow->GetSuiteManager()) fCXMainWindow->GetSuiteManager()->LoadSuite(Default_Suite);
+    if(fCXMainWindow->GetSuiteManager()) {
+        // a fixed Default_Suite wins; otherwise reopen the suite open when cubix last quit
+        if(Default_Suite != "None") fCXMainWindow->GetSuiteManager()->LoadSuite(Default_Suite);
+        else if(Reopen_Last_Suite) fCXMainWindow->GetSuiteManager()->LoadLastSuite();
+    }
 
     if(!gSystem->AccessPathName(file)) fCXMainWindow->OpenFile(file);
     

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <map>
 #include <regex>
 #include <sstream>
@@ -260,6 +261,23 @@ void CXSuiteManager::UpdateLabels()
     Layout();
 }
 
+TString CXSuiteManager::LastSuiteFile()
+{
+    TString f = "${HOME}/.cubix_last_suite";
+    gSystem->ExpandPathName(f);
+    return f;
+}
+
+namespace
+{
+void RememberSuite(const std::string &json)
+{
+    std::ofstream out(CXSuiteManager::LastSuiteFile().Data());
+    if (out) out << json << std::endl;
+}
+void ForgetSuite() { gSystem->Unlink(CXSuiteManager::LastSuiteFile()); }
+} // namespace
+
 Bool_t CXSuiteManager::LoadSuite(const char *path)
 {
     TString p = path;
@@ -283,7 +301,23 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
     RefreshTree();
     ShowDetails(TreeRef());
     gbash_color->InfoMessage(Form("Analysis suite opened: %s", fSuite->GetJSONFileName().c_str()));
+    RememberSuite(fSuite->GetJSONFileName());
     return true;
+}
+
+Bool_t CXSuiteManager::LoadLastSuite()
+{
+    std::ifstream in(LastSuiteFile().Data());
+    std::string path;
+    if (!in || !std::getline(in, path) || path.empty()) return false;
+    in.close();
+    if (gSystem->AccessPathName(path.c_str()))
+    {
+        gbash_color->WarningMessage(Form("Last analysis suite not found, not reopened: %s", path.c_str()));
+        ForgetSuite();
+        return false;
+    }
+    return LoadSuite(path.c_str());
 }
 
 void CXSuiteManager::NewSuite()
@@ -350,6 +384,7 @@ void CXSuiteManager::NewSuite()
     FillCoverageRuns();
     FillBranchLevels();
     RefreshTree();
+    RememberSuite(fSuite->GetJSONFileName());
     gbash_color->InfoMessage(Form("Analysis suite created: %s (nuclear mass M = %.7f u%s)", fSuite->GetJSONFileName().c_str(),
                                   CXAnalysisSuite::MassToU(M),
                                   mass.Strip(TString::kBoth).IsNull() ? (from_db ? ", from the tkn database" : ", A x u") : ""));
@@ -372,6 +407,7 @@ void CXSuiteManager::CloseSuite()
 {
     if (fSuite == nullptr) return;
     gbash_color->InfoMessage(Form("Analysis suite closed: %s", fSuite->fName.c_str()));
+    ForgetSuite(); // closed by hand: not reopened at the next launch
     ClearMarkers();
     delete fSuite;
     fSuite = nullptr;

@@ -24,6 +24,10 @@ Default_WS None
 
 Default_Suite None
 
+# With Default_Suite None, reopen the suite that was open when cubix last quit (true/false)
+
+Reopen_Last_Suite true
+
 ####################
 ### Plot options ###
 ####################

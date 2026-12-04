@@ -154,6 +154,10 @@ class CXSuiteManager : public TGVerticalFrame
 
     //! Opens the suite stored in path (suite.json or its folder)
     Bool_t LoadSuite(const char *path);
+    //! Reopens the suite that was open when cubix last quit (remembered in ~/.cubix_last_suite)
+    Bool_t LoadLastSuite();
+    //! File remembering the last opened suite
+    static TString LastSuiteFile();
 
     //! Saves the peaks of fitted CXFit objects (all on the same histogram) in the suite
     void SaveFits(const std::vector<CXFit *> &fits);
