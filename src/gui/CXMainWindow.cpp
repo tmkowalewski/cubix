@@ -1624,10 +1624,34 @@ void CXMainWindow::UpdateContextMenus()
 void CXMainWindow::Rebin1D(Int_t RebinX, TObject *c)
 {
     TH1 *hist = dynamic_cast<TH1 *>(c);
-    TString DrawOpt = hist->GetDrawOption();
+    if (hist == nullptr || RebinX < 2)
+        return;
+
+    // the range being viewed: TH1::Rebin resets it
+    TAxis *ax     = hist->GetXaxis();
+    Bool_t zoomed = ax->GetFirst() > 1 || ax->GetLast() < ax->GetNbins();
+    double w      = ax->GetBinWidth(ax->GetFirst());
+    double x1 = ax->GetBinLowEdge(ax->GetFirst()), x2 = ax->GetBinUpEdge(ax->GetLast());
+    double ymin = hist->GetMinimumStored(), ymax = hist->GetMaximumStored();
+
     hist->Rebin(RebinX);
+
+    if (zoomed) // just inside the old limits, so that a new bin starting exactly at x2 is not included
+        hist->GetXaxis()->SetRangeUser(x1 + 1e-3 * w, x2 - 1e-3 * w);
+    // a fixed y range follows the counts per bin, which grow by the rebin factor
+    if (ymax != -1111)
+        hist->SetMaximum(ymax * RebinX);
+    if (ymin != -1111)
+        hist->SetMinimum(ymin * RebinX);
     UpdateBinWidthTitle(hist);
-    hist->Draw(DrawOpt);
+
+    // no redraw: the pad keeps its other objects (overlays, fits, markers)
+    for (TObject *cv : *fListOfCanvases)
+        if (TVirtualPad *pad = FindPadShowing(static_cast<TVirtualPad *>(static_cast<CXCanvas *>(cv)), hist))
+        {
+            pad->Modified();
+            pad->Update();
+        }
     RefreshPads();
 }
 

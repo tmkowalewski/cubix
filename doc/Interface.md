@@ -35,3 +35,16 @@ When the pad is empty, the menu says so.
 ## Bin width in the y-axis title
 
 When a 1D histogram is drawn, its y-axis title shows the bin width, for example `Counts/2 keV`. The title is recomputed after **Rebin** and after **Apply calibration**, since both change the bin width.
+
+## Rebin
+
+**Rebin** (right-click or Histogram Actions) keeps the view:
+- **x range:** the zoomed range stays, widened to the nearest edges of the new bins, e.g. 1003–1097 keV rebinned by 2 shows 1002–1098 keV. An unzoomed histogram stays unzoomed.
+- **y range:** a fixed y range (*SetMaximum*, *SetMinimum*, or a y zoom) is multiplied by the rebin factor, since the counts per bin grow by that factor.
+- **Other objects:** the histogram is not redrawn, so overlays, fits and peak markers in the pad stay.
+- **Leftover bins:** when the number of bins is not a multiple of the factor, ROOT drops the last bins.
+
+- The unit comes from the x-axis title: `Energy (keV)` or `Energy [keV]` gives keV. Without a unit there, the title is just the number, e.g. `Counts/2`.
+- Only an empty title or one starting with *Counts*, *Entries* or *Events* is changed; any other title (e.g. *Efficiency*) is kept.
+- With variable bins, the title is `Counts/bin`.
+- A restored session reads histograms again from their files, so a rebin is not kept, and the title shows the original width.
