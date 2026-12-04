@@ -1472,7 +1472,7 @@ Bool_t CXSuiteManager::EditTransition(int transition_id)
     return kTRUE;
 }
 
-vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, const vector<string> &dets)
+vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, const vector<string> &dets, double emax)
 {
     vector<Suggestion> v;
     const auto &types = CXAnalysisSuite::PeakTypes();
@@ -1490,6 +1490,9 @@ vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, cons
     };
     for (auto &t : fSuite->fTransitions)
     {
+        // emax >= 0: top of the beam window, a transition from a level above it cannot be in this run
+        auto *li = fSuite->GetLevel(t.from_level);
+        if (emax >= 0. && li && li->energy > emax) continue;
         double eg = 0.;
         if (fSuite->GetExpectedGammaEnergy(t, dets, eg)) best(t.id, eg, fSuite->IsIdentified(t.id));
     }
@@ -1577,7 +1580,7 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     return kTRUE;
 }
 
-int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level, double final_energy)
+int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level, double final_energy, double emax)
 {
     vector<int> levels = SortedLevels();
     if (levels.empty()) return -1;
@@ -1621,6 +1624,7 @@ int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, i
         finals.push_back(lab);
         ensdf_ids[lab] = i;
         if (eg <= 0.) continue;
+        if (emax >= 0. && ensdf[i].energy > emax) continue; // above the beam window: never suggested
         double best = 1e30;
         int to      = -1;
         for (int lid : levels)
@@ -1735,7 +1739,16 @@ Bool_t CXSuiteManager::AssignObservation(int obs_id)
     int current = fSuite->GetTransition(o->transition_id)  ? o->transition_id
                   : fSuite->GetKnownLine(o->known_line_id) ? CXSuiteSaveDialog::LineChoice(o->known_line_id)
                                                            : CXSuiteSaveDialog::kUnassigned;
-    for (auto &sg : SuggestTargets(o->peak.centroid, o->detectors))
+    double lo = 0., emax = -1.;
+    if (!fSuite->GetBeamWindow(o->run_id, lo, emax)) emax = -1.;
+    auto suggestions = SuggestTargets(o->peak.centroid, o->detectors, emax);
+    bool has_current = false;
+    for (auto &sg : suggestions)
+        if (sg.choice == current) has_current = true;
+    if (!has_current && current >= 0) // keep the current target, even above the beam window
+        for (auto &sg : SuggestTargets(o->peak.centroid, o->detectors))
+            if (sg.choice == current) suggestions.insert(suggestions.begin(), sg);
+    for (auto &sg : suggestions)
     {
         TString lab = SuggestionLabel(sg);
         choices.push_back(lab);
@@ -1758,7 +1771,7 @@ Bool_t CXSuiteManager::AssignObservation(int obs_id)
     int tid = -1, kid = -1;
     if (sel == newtr)
     {
-        if ((tid = NewTransitionDialog(e_gamma, dets)) < 0) return kFALSE;
+        if ((tid = NewTransitionDialog(e_gamma, dets, -1, -1., emax)) < 0) return kFALSE;
     } else if (sel == newline)
     {
         if ((kid = NewKnownLineDialog(e_gamma)) < 0) return kFALSE;
@@ -1869,6 +1882,11 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
     else if (has_beam)
         if (auto *r = fSuite->GetRunFromBeamEnergy(beam)) run_guess = r->id;
 
+    // top of the beam window of the guessed run (or of the beam energy of the file): no level above it is suggested
+    double wlo = 0., emax = -1.;
+    if (!(run_guess >= 0 ? fSuite->GetBeamWindow(run_guess, wlo, emax) : (has_beam && fSuite->GetBeamWindow(beam, 0., wlo, emax))))
+        emax = -1.;
+
     CXSuiteSaveDialog::Options runs;
     for (auto &r : fSuite->fRuns) runs.emplace_back(r.id, Form("%s  (%.1f keV)", r.name.c_str(), r.beam_energy));
 
@@ -1895,7 +1913,7 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
                 row.preselect      = CXSuiteSaveDialog::kNewTransition;
                 row.type_preselect = 0;
             }
-            for (auto &sg : SuggestTargets(p.centroid, dets))
+            for (auto &sg : SuggestTargets(p.centroid, dets, emax))
             {
                 row.options.emplace_back(sg.choice, SuggestionLabel(sg).Data());
                 if (row.preselect == CXSuiteSaveDialog::kUnassigned && fabs(sg.diff) <= fSuite->fSettings.match_tolerance)
@@ -1946,6 +1964,8 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
     }
     auto *run = fSuite->GetRun(run_id);
     if (run == nullptr) return;
+    double run_emax = -1.; // the run may differ from the guessed one
+    if (!fSuite->GetBeamWindow(run_id, wlo, run_emax)) run_emax = -1.;
     if (!file.IsNull() && find(run->files.begin(), run->files.end(), file.Data()) == run->files.end())
         run->files.push_back(file.Data());
 
@@ -1970,7 +1990,7 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
         {
             bool branch = fBranchHint.set && type == "full-energy" && fabs(peak.centroid - fBranchHint.energy) <= fSuite->fSettings.match_tolerance;
             tid = branch ? NewTransitionDialog(e_gamma, dets, fBranchHint.from_level, fBranchHint.final_energy)
-                         : NewTransitionDialog(e_gamma, dets);
+                         : NewTransitionDialog(e_gamma, dets, -1, -1., run_emax);
         }
         else if (choice == CXSuiteSaveDialog::kNewKnownLine)
             kid = NewKnownLineDialog(e_gamma);
@@ -2209,6 +2229,10 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
         run_id = r->id;
     else if (fSuite->ParseBeamEnergy(file.Data(), beam))
         if (auto *r = fSuite->GetRunFromBeamEnergy(beam)) run_id = r->id;
+    // top of the beam window (E_beam + 2 FWHM): nothing above it is excited in this run, no marker
+    double wlo = 0., emax = -1.;
+    if (!(run_id >= 0 ? fSuite->GetBeamWindow(run_id, wlo, emax) : (beam > 0. && fSuite->GetBeamWindow(beam, 0., wlo, emax))))
+        emax = -1.;
     bool known_dets = !dets.empty();
     for (auto &d : dets)
         if (fSuite->GetDetector(d) == nullptr) known_dets = false;
@@ -2245,6 +2269,8 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
         for (auto &t : fSuite->fTransitions)
             for (auto &type : types)
             {
+                auto *li = fSuite->GetLevel(t.from_level);
+                if (emax >= 0. && li && li->energy > emax) break; // initial level above the beam window
                 // escape peaks only for transitions already identified by a full-energy fit
                 if (type != "full-energy" && !fSuite->IsIdentified(t.id)) continue;
                 double e = 0.;
@@ -2262,6 +2288,7 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
         for (auto &k : fSuite->fKnownLines)
             for (auto &type : {string("full-energy")}) // the known lines list their seen escapes themselves
             {
+                if (emax >= 0. && k.energy > emax) continue;
                 double e    = k.energy - CXAnalysisSuite::EscapeEnergy(type);
                 string tag  = CXAnalysisSuite::PeakTypeTag(type);
                 TString lab = Form("%s%s %.1f", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(), e);
@@ -2289,7 +2316,11 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
     Int_t choice = fBranchLevel->GetSelected();
     if (choice > 0)
     {
-        if (fSuite->GetLevel(choice - 1)) initials.push_back(choice - 1);
+        auto *l = fSuite->GetLevel(choice - 1);
+        if (l && has_window && l->energy > whi)
+            gbash_color->WarningMessage(Form("Branch markers: level %.1f keV is above the beam window of this run (%.0f keV)", l->energy, whi));
+        else if (l)
+            initials.push_back(choice - 1);
     } else
     {
         if (!has_window)

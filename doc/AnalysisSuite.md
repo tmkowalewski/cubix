@@ -126,7 +126,7 @@ The dialog fills in what it can work out:
 - **One row per fitted peak**, each with:
   - a check box: untick it to skip that peak;
   - a **peak type**: full-energy, single-escape, double-escape, sum or other;
-  - a **target list** of transitions and known lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Known lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`.
+  - a **target list** of transitions and known lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Known lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`. Transitions from a level **above the beam window** of the run (E_beam + 2·FWHM, see [§8](#8-spectrum-markers)) are never listed: the beam cannot excite them. The same holds in **Peak type and assignment…**, except that a fit keeps its current target in the list.
 
     The best match within the tolerance (2 keV by default) is pre-selected, along with its peak type. The other choices are **unassigned**, **\<new transition…\>** and **\<new known line…\>**.
 
@@ -187,7 +187,7 @@ A transition goes from an initial level to a final level. **\<new transition…\
 - **Initial level**: one of
   - *\<new level from this peak\>*: its energy is computed from the fitted γ energy with the recoil correction;
   - an existing suite level;
-  - an **ENSDF level**. These are sorted by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `ENSDF 1707.689(14) keV 2+  (−0.07 keV to 1039.51 (2+))`.
+  - an **ENSDF level**. These are sorted by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `ENSDF 1707.689(14) keV 2+  (−0.07 keV to 1039.51 (2+))`. ENSDF levels above the beam window of the fit's run are not suggested (they stay available as final levels).
 
   When the best ENSDF match is within the suggestion tolerance (2 keV by default), it is preselected together with its final level. A new or ENSDF initial level takes its energy from this transition's fits.
 - **Final level**: an existing suite level or an ENSDF level. An ENSDF final level is added to the suite with its ENSDF energy (manual).
@@ -276,6 +276,8 @@ The markers reposition themselves above the data whenever the pad is redrawn, in
 - Otherwise the fit uses the current fitter settings and a range of ±8 keV around the expected position. Change this half-width in the suite settings.
 
 Then click **Save fit result**: the save dialog will have the target and type pre-selected. While you are defining a fit by hand (**New fit**), clicking a marker just places an arrow, as usual.
+
+**Beam window cut:** when the run (or the beam energy in the file name) is known, nothing above the top of its beam window (E_beam + 2·FWHM) is marked: no transition from a higher level, its escapes included, and no known line above it. A level above it chosen in the branch combo gives a warning instead of markers.
 
 If the detectors of the histogram aren't defined in the suite, the transition markers are drawn without the Doppler shift (cos θ = 0) and a warning is printed.
 
@@ -395,7 +397,7 @@ The **Settings** button opens these fields:
 | keV per unit of the captured beam energy | 1000 | `6.77` MeV → 6770 keV. |
 | Transition suggestion tolerance (keV) | 2 | Window for pre-selecting a transition or known line in the save dialog, and an ENSDF level in a new transition. |
 | Half-width of a fit started from a marker (keV) | 8 | Fit range around a marker's expected position, used when the suite has no earlier fit of that peak. |
-| Beam FWHM when a run has none (% of the beam energy) | 3 | Beam window E_beam ± 2·FWHM of the branch markers. |
+| Beam FWHM when a run has none (% of the beam energy) | 3 | Beam window E_beam ± 2·FWHM: branch markers; its top is the upper limit for markers, suggested transitions and ENSDF levels. |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
 

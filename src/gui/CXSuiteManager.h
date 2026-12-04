@@ -190,7 +190,8 @@ class CXSuiteManager : public TGVerticalFrame
     void DrawMarkersOnPad(TVirtualPad *pad);
     void ClearMarkersOnPad(TVirtualPad *pad);
     //! Creates (or finds) a transition for a peak; -1 when cancelled. initial_level >= 0 preselects the initial level
-    int NewTransitionDialog(double eg, const std::vector<std::string> &dets, int initial_level = -1, double final_energy = -1.);
+    int NewTransitionDialog(double eg, const std::vector<std::string> &dets, int initial_level = -1, double final_energy = -1.,
+                            double emax = -1.);
     Bool_t Confirm(const TString &title, const TString &message);
 
     void WriteSnapshot(int obs_id, CXFit *fit, int peak_index);
@@ -204,7 +205,7 @@ class CXSuiteManager : public TGVerticalFrame
     int AddENSDFLevel(const CXENSDFLevel &e, const std::string &jpi = "");
 
     //! Transitions and known lines sorted by the distance between their expected peak position (best peak type) and e
-    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets);
+    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, double emax = -1.);
     TString SuggestionLabel(const Suggestion &s);
     std::vector<int> SortedLevels();
 
