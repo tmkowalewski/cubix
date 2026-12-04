@@ -77,6 +77,7 @@ struct CXSuiteSettings
     double beam_energy_unit = 1000.; ///< factor converting the captured beam energy into keV
     double match_tolerance  = 2.;    ///< keV, for the transition suggestions
     double marker_fit_halfwidth = 8.; ///< keV, half-width of the fit range started from a spectrum marker (no previous fit)
+    double beam_fwhm_rel = 0.03;      ///< relative beam FWHM used when a run has none (branch markers: levels within E_beam +- FWHM)
     bool apply_recoil       = true;  ///< recoil + Doppler correction of the level energies
 };
 
@@ -203,6 +204,9 @@ class CXAnalysisSuite
     CXSuiteRun *GetRun(int id);
     CXSuiteRun *GetRunFromFile(const std::string &file);
     CXSuiteRun *GetRunFromBeamEnergy(double e_keV, double tolerance = 0.5);
+    /// Levels excited by the beam: E_beam +- 2 FWHM (the run's, else settings.beam_fwhm_rel). False: beam energy unknown
+    bool GetBeamWindow(double beam_energy, double beam_fwhm, double &lo, double &hi) const;
+    bool GetBeamWindow(int run_id, double &lo, double &hi);
     CXSuiteDetector *GetDetector(const std::string &name); ///< case insensitive
     CXSuiteLevel *GetLevel(int id);
     CXSuiteTransition *GetTransition(int id);
@@ -257,6 +261,11 @@ class CXAnalysisSuite
     bool GetObservationLevelEnergy(const CXSuiteObservation &obs, double &e, double &err);
     /// Expected gamma energy of a transition seen by a detector group
     bool GetExpectedGammaEnergy(const CXSuiteTransition &tr, const std::vector<std::string> &dets, double &eg);
+    /// Expected gamma energy between two level energies (recoil + Doppler for these detectors when enabled)
+    double ExpectedGammaEnergy(double ei, double ef, const std::vector<std::string> &dets);
+    /// Spin-parity selection rule for a candidate decay: dipole (E1/M1, no 0 -> 0) or E2 (same parity).
+    /// Unknown or unparsable J^pi is allowed. Several values ("(1,2)+") are allowed when one of them is.
+    static bool DecayAllowed(const std::string &jpi_i, const std::string &jpi_f);
     /// Expected peak position: the gamma energy minus the escape energy of the peak type
     bool GetExpectedPeakEnergy(const CXSuiteTransition &tr, const std::vector<std::string> &dets, const std::string &peak_type,
                                double &e);

@@ -169,6 +169,27 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     for (auto *b : {fMarkTransitions, fMarkEscapes, fMarkLines, fMarkAuto})
         hf->AddFrame(b, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 6, 0, 0));
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 2));
+
+    // candidate decays (branches) to the lower levels
+    hf            = new TGHorizontalFrame(group);
+    fMarkBranches = new TGCheckButton(hf, "Branches of");
+    fMarkBranches->SetToolTipText("Mark the possible decays of a level to the lower levels that have no transition yet\n"
+                                  "(dotted orange '?Ei->Ef'). Click one to fit it: the save dialog proposes the new transition.");
+    hf->AddFrame(fMarkBranches, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 4, 0, 0));
+    fBranchLevel = new TGComboBox(hf);
+    fBranchLevel->Resize(170, 22);
+    hf->AddFrame(fBranchLevel, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 0, 4, 0, 0));
+    fBranchENSDF = new TGCheckButton(hf, "ENSDF");
+    fBranchENSDF->SetToolTipText("Final levels: also the ENSDF adopted levels not in the suite");
+    fBranchJpi = new TGCheckButton(hf, "Jpi rule");
+    fBranchJpi->SetToolTipText("Only decays allowed as dipole (E1/M1) or E2 by the spin-parities (unknown J^pi: allowed)");
+    fBranchJpi->SetState(kButtonDown);
+    for (auto *b : {fBranchENSDF, fBranchJpi}) hf->AddFrame(b, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 4, 0, 0));
+    group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 2, 2));
+    for (auto *b : {fMarkTransitions, fMarkEscapes, fMarkLines, fMarkBranches, fBranchENSDF, fBranchJpi})
+        b->Connect("Clicked()", "CXSuiteManager", this, "BranchOptionChanged()");
+    fBranchLevel->Connect("Selected(Int_t)", "CXSuiteManager", this, "BranchOptionChanged()");
+
     hf = new TGHorizontalFrame(group);
     MakeButton(hf, this, "Mark", "DrawMarkers()",
                "Mark the expected peaks on the selected spectrum\n(green: already fitted in this run and these detectors).\n"
@@ -191,6 +212,7 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
                "or versus detector groups for one run (number of fits)");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
     FillCoverageRuns();
+    FillBranchLevels();
 }
 
 CXSuiteManager::~CXSuiteManager()
@@ -257,6 +279,7 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
 
     UpdateLabels();
     FillCoverageRuns();
+    FillBranchLevels();
     RefreshTree();
     ShowDetails(TreeRef());
     gbash_color->InfoMessage(Form("Analysis suite opened: %s", fSuite->GetJSONFileName().c_str()));
@@ -325,6 +348,7 @@ void CXSuiteManager::NewSuite()
 
     UpdateLabels();
     FillCoverageRuns();
+    FillBranchLevels();
     RefreshTree();
     gbash_color->InfoMessage(Form("Analysis suite created: %s (nuclear mass M = %.7f u%s)", fSuite->GetJSONFileName().c_str(),
                                   CXAnalysisSuite::MassToU(M),
@@ -354,6 +378,7 @@ void CXSuiteManager::CloseSuite()
     fSelected = TreeRef();
     UpdateLabels();
     FillCoverageRuns();
+    FillBranchLevels();
     RefreshTree();
     ShowDetails(TreeRef());
 }
@@ -367,6 +392,7 @@ Bool_t CXSuiteManager::Commit()
     if (!ok) gbash_color->ErrorMessage(Form("Analysis suite not saved: %s", error.c_str()));
     RefreshTree();
     FillCoverageRuns();
+    FillBranchLevels();
     ShowDetails(fSelected);
     return ok;
 }
@@ -389,6 +415,7 @@ void CXSuiteManager::EditSettings()
     TString unit      = Form("%g", s.beam_energy_unit);
     TString tolerance = Form("%g", s.match_tolerance);
     TString halfwidth = Form("%g", s.marker_fit_halfwidth);
+    TString beamfwhm  = Form("%g", 100. * s.beam_fwhm_rel);
     TString recoil    = s.apply_recoil ? "yes" : "no";
     TString notes     = fSuite->fNotes;
 
@@ -401,6 +428,7 @@ void CXSuiteManager::EditSettings()
     diag->Add("keV per unit of the captured beam energy", unit);
     diag->Add("Transition suggestion tolerance (keV)", tolerance);
     diag->Add("Half-width of a fit started from a marker (keV)", halfwidth);
+    diag->Add("Beam FWHM when a run has none (% of the beam energy)", beamfwhm);
     diag->AddCombo("Recoil + Doppler correction of the level energies", recoil, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
@@ -418,7 +446,7 @@ void CXSuiteManager::EditSettings()
             return;
         }
     }
-    double M = fSuite->fMass, u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth;
+    double M = fSuite->fMass, u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth, bf = 100. * s.beam_fwhm_rel;
     if (mass != mass_ini)
     {
         if (!ParseDouble(mass, M) || M <= 0.)
@@ -428,7 +456,7 @@ void CXSuiteManager::EditSettings()
         }
         M = CXAnalysisSuite::MassFromU(M);
     }
-    if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0.)
+    if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0. || !ParseDouble(beamfwhm, bf) || bf <= 0.)
     {
         gbash_color->ErrorMessage("Invalid number in the settings, nothing changed");
         return;
@@ -453,6 +481,7 @@ void CXSuiteManager::EditSettings()
     s.beam_energy_unit      = u;
     s.match_tolerance       = tol;
     s.marker_fit_halfwidth  = hw;
+    s.beam_fwhm_rel         = bf / 100.;
     s.apply_recoil          = (recoil == "yes");
     UpdateLabels();
     Commit();
@@ -631,6 +660,24 @@ void CXSuiteManager::FillCoverageRuns()
             if (r.id + 1 == previous) found = true;
         }
     fCoverageRun->Select(found && previous > 0 ? previous : 0, kFALSE);
+}
+
+void CXSuiteManager::FillBranchLevels()
+{
+    if (fBranchLevel == nullptr) return;
+    Int_t previous = fBranchLevel->GetSelected();
+    fBranchLevel->RemoveAll();
+    fBranchLevel->AddEntry("levels in the beam window", 0);
+    bool found = (previous <= 0);
+    if (fSuite)
+        for (int lid : SortedLevels())
+        {
+            auto *l = fSuite->GetLevel(lid);
+            if (l->energy <= 0.) continue; // the ground state does not decay
+            fBranchLevel->AddEntry(Form("level %.1f keV %s", l->energy, l->jpi.c_str()), lid + 1);
+            if (lid + 1 == previous) found = true;
+        }
+    fBranchLevel->Select(found && previous > 0 ? previous : 0, kFALSE);
 }
 
 // ====================================================================== details
@@ -820,6 +867,14 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
     if (ref == nullptr) return;
     fSelected = *ref;
     ShowDetails(*ref);
+    // a level clicked in the tree becomes the level of the branch markers (unless the beam-window mode is chosen)
+    auto *clicked_level = (ref->kind == kLevelItem) ? fSuite->GetLevel(ref->id) : nullptr;
+    if (clicked_level && clicked_level->energy > 0. && btn == kButton1 && fBranchLevel && fBranchLevel->GetSelected() > 0 &&
+        fBranchLevel->GetSelected() != ref->id + 1)
+    {
+        fBranchLevel->Select(ref->id + 1, kFALSE);
+        if (fMarkBranches->GetState() == kButtonDown) RedrawMarkers();
+    }
 
     if (btn != kButton3) return;
 
@@ -1522,7 +1577,7 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     return kTRUE;
 }
 
-int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level)
+int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level, double final_energy)
 {
     vector<int> levels = SortedLevels();
     if (levels.empty()) return -1;
@@ -1587,6 +1642,16 @@ int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, i
         TString lab = Form("%s  (%+.2f keV to %s)", ENSDFLabel(e).Data(), m.first, fSuite->LevelLabel(m.second).c_str());
         initials.push_back(lab);
         ensdf_ids[lab] = c.second;
+    }
+    // final level given (branch marker): the suite or ENSDF level at that energy
+    if (final_energy >= 0.)
+    {
+        bool found = false; // a suite level first, an ENSDF level only when no suite level has this energy
+        for (auto &kv : ids)
+            if (fabs(fSuite->GetLevel(kv.second)->energy - final_energy) < 1e-6) final_sel = kv.first, found = true;
+        if (!found)
+            for (auto &kv : ensdf_ids)
+                if (!kv.first.Contains("keV to ") && fabs(ensdf[kv.second].energy - final_energy) < 1e-6) final_sel = kv.first;
     }
     // a matching ENSDF level: preselect it (and its final level)
     if (eg > 0. && initial_level < 0 && !candidates.empty() && candidates.front().first <= fSuite->fSettings.match_tolerance)
@@ -1823,6 +1888,13 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
             auto &p = rec.peaks[i];
             CXSuiteSaveDialog::PeakRow row;
             row.label = Form("Eg %s keV   area %s", FormatValue(p.centroid, p.centroid_err).Data(), FormatValue(p.area, p.area_err, 0).Data());
+            // fitted from a branch marker: propose the new transition first
+            bool branch = fBranchHint.set && fabs(p.centroid - fBranchHint.energy) <= fSuite->fSettings.match_tolerance;
+            if (branch)
+            {
+                row.preselect      = CXSuiteSaveDialog::kNewTransition;
+                row.type_preselect = 0;
+            }
             for (auto &sg : SuggestTargets(p.centroid, dets))
             {
                 row.options.emplace_back(sg.choice, SuggestionLabel(sg).Data());
@@ -1895,7 +1967,11 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
         else if (CXSuiteSaveDialog::IsLineChoice(choice))
             kid = CXSuiteSaveDialog::LineFromChoice(choice);
         else if (choice == CXSuiteSaveDialog::kNewTransition)
-            tid = NewTransitionDialog(e_gamma, dets);
+        {
+            bool branch = fBranchHint.set && type == "full-energy" && fabs(peak.centroid - fBranchHint.energy) <= fSuite->fSettings.match_tolerance;
+            tid = branch ? NewTransitionDialog(e_gamma, dets, fBranchHint.from_level, fBranchHint.final_energy)
+                         : NewTransitionDialog(e_gamma, dets);
+        }
         else if (choice == CXSuiteSaveDialog::kNewKnownLine)
             kid = NewKnownLineDialog(e_gamma);
 
@@ -1949,8 +2025,10 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
         nsaved++;
     }
 
+    fBranchHint.set = false;
     Commit();
     gbash_color->InfoMessage(Form("%d peak(s) saved in the analysis suite %s", nsaved, fSuite->fName.c_str()));
+    if (nsaved > 0) RedrawMarkers(); // fitted markers turn green, a saved branch becomes a transition
 }
 
 void CXSuiteManager::WriteSnapshot(int obs_id, CXFit *fit, int peak_index)
@@ -2192,13 +2270,105 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
                                     fSuite->KnownLineLabel(k.id).c_str(), e);
                 draw(CXSuiteMarker::kKnownLine, k.id, type, e, lab, info, done, kGray + 2);
             }
+    if (fMarkBranches->GetState() == kButtonDown) n += DrawBranchMarkers(pad, h, dets, run_id);
     if (save) save->cd();
     pad->Modified();
     pad->Update();
 
-    if (fMarkTransitions->GetState() == kButtonDown && !known_dets)
+    if ((fMarkTransitions->GetState() == kButtonDown || fMarkBranches->GetState() == kButtonDown) && !known_dets)
         gbash_color->WarningMessage(Form("Detectors of '%s' not known in the suite: markers without Doppler correction (cos theta = 0)",
                                          h->GetName()));
+}
+
+int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<string> &dets, int run_id)
+{
+    // initial levels: the chosen one, or the suite levels in the beam window of the run
+    vector<int> initials;
+    double wlo = 0., whi = 0.;
+    const bool has_window = fSuite->GetBeamWindow(run_id, wlo, whi);
+    Int_t choice = fBranchLevel->GetSelected();
+    if (choice > 0)
+    {
+        if (fSuite->GetLevel(choice - 1)) initials.push_back(choice - 1);
+    } else
+    {
+        if (!has_window)
+        {
+            gbash_color->WarningMessage("Branch markers: run or beam energy unknown for this histogram, choose a level");
+            return 0;
+        }
+        for (int lid : SortedLevels())
+        {
+            double e = fSuite->GetLevel(lid)->energy;
+            if (e > 0. && e >= wlo && e <= whi) initials.push_back(lid);
+        }
+        if (initials.empty()) gbash_color->InfoMessage(Form("Branch markers: no level of the suite within %.0f - %.0f keV", wlo, whi));
+    }
+
+    // final levels: the suite levels, and optionally the ENSDF levels not in the suite
+    struct Final
+    {
+        double energy;
+        string jpi;
+        int level_id; ///< -1: ENSDF
+    };
+    vector<Final> finals;
+    for (int lid : SortedLevels())
+    {
+        auto *l = fSuite->GetLevel(lid);
+        finals.push_back({l->energy, l->jpi, lid});
+    }
+    if (fBranchENSDF->GetState() == kButtonDown)
+        for (auto &e : ENSDFLevels())
+            if (!IsENSDFLinked(e)) finals.push_back({e.energy, e.jpi, -1});
+
+    const bool jpi_rule = (fBranchJpi->GetState() == kButtonDown);
+    const double xmin = h->GetXaxis()->GetXmin(), xmax = h->GetXaxis()->GetXmax();
+    int n = 0;
+    for (int from : initials)
+    {
+        auto *li = fSuite->GetLevel(from);
+        for (auto &f : finals)
+        {
+            if (f.energy >= li->energy || f.level_id == from) continue;
+            if (has_window && f.energy >= wlo && f.energy <= whi) continue; // between two beam-excited levels: not seen
+            if (f.level_id >= 0)
+            {
+                bool exists = false; // already a transition: marked as such
+                for (auto &t : fSuite->fTransitions)
+                    if (t.from_level == from && t.to_level == f.level_id) exists = true;
+                if (exists) continue;
+            }
+            if (jpi_rule && !CXAnalysisSuite::DecayAllowed(li->jpi, f.jpi)) continue;
+            double e = fSuite->ExpectedGammaEnergy(li->energy, f.energy, dets);
+            if (e < xmin || e > xmax) continue;
+
+            TString lab  = Form("?%.0f#rightarrow%.0f%s", li->energy, f.energy, f.level_id < 0 ? " (ENSDF)" : "");
+            TString info = Form("Possible decay %.1f (%s) -> %.1f (%s)%s: expected at %.2f keV -- click to fit", li->energy, li->jpi.c_str(),
+                                f.energy, f.jpi.c_str(), f.level_id < 0 ? " [ENSDF level]" : "", e);
+            auto *m      = new CXSuiteMarker(this, CXSuiteMarker::kBranch, from, "full-energy", e, lab, info);
+            m->SetFinalEnergy(f.energy);
+            Color_t color = f.level_id < 0 ? kMagenta + 1 : kOrange + 7;
+            m->SetLineColor(color);
+            m->SetFillColor(color);
+            m->SetLineStyle(3);
+            m->Draw();
+            n++;
+        }
+    }
+    return n;
+}
+
+void CXSuiteManager::RedrawMarkers()
+{
+    if (fSuite == nullptr || fMainWindow == nullptr) return;
+    TVirtualPad *pad = fMainWindow->GetSelectedPad();
+    if (pad == nullptr) return;
+    bool has = false;
+    TIter next(pad->GetListOfPrimitives());
+    while (TObject *o = next())
+        if (o->InheritsFrom(CXSuiteMarker::Class())) has = true;
+    if (has) DrawMarkersOnPad(pad);
 }
 
 void CXSuiteManager::MarkerClicked(CXSuiteMarker *marker, TVirtualPad *pad)
@@ -2212,6 +2382,7 @@ void CXSuiteManager::MarkerClicked(CXSuiteMarker *marker, TVirtualPad *pad)
     fPendingMarker.id     = marker->GetTargetId();
     fPendingMarker.type   = marker->GetPeakType().Data();
     fPendingMarker.energy = marker->GetEnergy();
+    fPendingMarker.final_energy = marker->GetFinalEnergy();
     fPendingMarker.pad    = pad;
     // the marker is still handling the event: fit once it is done
     TTimer::SingleShot(0, "CXSuiteManager", this, "FitPendingMarker()");
@@ -2227,8 +2398,11 @@ void CXSuiteManager::FitPendingMarker()
     if (pad != pm.pad) return; // the pad changed meanwhile
     TH1 *h = fMainWindow->GetHisto(pad);
     if (h == nullptr) return;
-    bool is_line = (pm.kind == CXSuiteMarker::kKnownLine);
-    if (is_line ? fSuite->GetKnownLine(pm.id) == nullptr : fSuite->GetTransition(pm.id) == nullptr)
+    bool is_line   = (pm.kind == CXSuiteMarker::kKnownLine);
+    bool is_branch = (pm.kind == CXSuiteMarker::kBranch);
+    bool exists    = is_branch ? fSuite->GetLevel(pm.id) != nullptr
+                               : (is_line ? fSuite->GetKnownLine(pm.id) != nullptr : fSuite->GetTransition(pm.id) != nullptr);
+    if (!exists)
     {
         gbash_color->WarningMessage("This marker does not belong to the open suite: redraw the markers");
         return;
@@ -2239,6 +2413,7 @@ void CXSuiteManager::FitPendingMarker()
     const CXSuiteObservation *tpl = nullptr;
     for (auto &o : fSuite->fObservations)
     {
+        if (is_branch) break; // a new transition: no previous fit
         bool same = is_line ? (o.transition_id < 0 && o.known_line_id == pm.id) : (o.transition_id == pm.id);
         if (!same || o.peak_type != pm.type || o.fit.peaks.empty() || o.peak_index >= (int)o.fit.peaks.size()) continue;
         bool same_group = (CXAnalysisSuite::GroupName(o.detectors) == group);
@@ -2268,6 +2443,14 @@ void CXSuiteManager::FitPendingMarker()
     player->ClearFits();
     player->RestoreFit(h, pad, rec);
     fMainWindow->RefreshPads();
+    fBranchHint.set = false;
+    if (is_branch)
+    {
+        fBranchHint = {true, pm.id, pm.final_energy, pm.energy};
+        gbash_color->InfoMessage(Form("Fit of the possible decay %.1f -> %.1f keV at %.2f keV: 'Save fit result' proposes the new transition",
+                                      fSuite->GetLevel(pm.id)->energy, pm.final_energy, pm.energy));
+        return;
+    }
     string what = is_line ? "line " + fSuite->KnownLineLabel(pm.id) : fSuite->TransitionLabel(pm.id);
     string tag  = CXAnalysisSuite::PeakTypeTag(pm.type);
     string from = tpl ? " (settings of fit #" + to_string(tpl->id) + ")" : "";

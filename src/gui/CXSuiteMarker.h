@@ -20,7 +20,8 @@ class CXSuiteMarker : public TArrow
     enum EKind
     {
         kTransition,
-        kKnownLine
+        kKnownLine,
+        kBranch ///< candidate decay: target = initial level id, final level energy in fFinalEnergy
     };
 
   private:
@@ -31,6 +32,7 @@ class CXSuiteMarker : public TArrow
     Double_t fEnergy = 0.;    ///< expected peak position (keV)
     TString fLabel;           ///< text drawn above the arrow
     TString fInfo;            ///< status bar text
+    Double_t fFinalEnergy = -1.; ///< kBranch: energy of the final level (suite or ENSDF)
 
   public:
     CXSuiteMarker() = default;
@@ -42,6 +44,8 @@ class CXSuiteMarker : public TArrow
     Int_t GetTargetId() const { return fTargetId; }
     const TString &GetPeakType() const { return fPeakType; }
     Double_t GetEnergy() const { return fEnergy; }
+    Double_t GetFinalEnergy() const { return fFinalEnergy; }
+    void SetFinalEnergy(Double_t e) { fFinalEnergy = e; }
 
     void Paint(Option_t *option = "") override;
     void ExecuteEvent(Int_t event, Int_t px, Int_t py) override;

@@ -359,6 +359,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             s->fSettings.beam_energy_unit     = js.value("beam_energy_unit_keV", s->fSettings.beam_energy_unit);
             s->fSettings.match_tolerance      = js.value("match_tolerance_keV", s->fSettings.match_tolerance);
             s->fSettings.marker_fit_halfwidth = js.value("marker_fit_halfwidth_keV", s->fSettings.marker_fit_halfwidth);
+            s->fSettings.beam_fwhm_rel        = js.value("beam_fwhm_rel", s->fSettings.beam_fwhm_rel);
             s->fSettings.apply_recoil         = js.value("apply_recoil", s->fSettings.apply_recoil);
         }
 
@@ -479,6 +480,7 @@ bool CXAnalysisSuite::Save(string &error) const
                          {"beam_energy_unit_keV", fSettings.beam_energy_unit},
                          {"match_tolerance_keV", fSettings.match_tolerance},
                          {"marker_fit_halfwidth_keV", fSettings.marker_fit_halfwidth},
+                         {"beam_fwhm_rel", fSettings.beam_fwhm_rel},
                          {"apply_recoil", fSettings.apply_recoil}};
 
     json runs = json::array();
@@ -794,6 +796,22 @@ void CXAnalysisSuite::RemoveKnownLine(int id)
                       fKnownLines.end());
 }
 
+bool CXAnalysisSuite::GetBeamWindow(double beam_energy, double beam_fwhm, double &lo, double &hi) const
+{
+    if (beam_energy <= 0.) return false;
+    // +- 2 FWHM: weak lines of levels at the edges of the beam profile are still seen
+    double w = 2. * (beam_fwhm > 0. ? beam_fwhm : fSettings.beam_fwhm_rel * beam_energy);
+    lo       = beam_energy - w;
+    hi       = beam_energy + w;
+    return true;
+}
+
+bool CXAnalysisSuite::GetBeamWindow(int run_id, double &lo, double &hi)
+{
+    auto *r = GetRun(run_id);
+    return r && GetBeamWindow(r->beam_energy, r->beam_fwhm, lo, hi);
+}
+
 bool CXAnalysisSuite::IsIdentified(int transition_id) const
 {
     if (transition_id < 0) return false;
@@ -1064,16 +1082,64 @@ bool CXAnalysisSuite::GetExpectedGammaEnergy(const CXSuiteTransition &tr, const 
     auto *lf = GetLevel(tr.to_level);
     if (li == nullptr || lf == nullptr) return false;
     double Ei = tr.has_energy ? tr.level_energy : li->energy;
-    if (!fSettings.apply_recoil || fMass <= 0.)
-    {
-        eg = Ei - lf->energy;
-        return true;
-    }
+    eg        = ExpectedGammaEnergy(Ei, lf->energy, dets);
+    return true;
+}
+
+double CXAnalysisSuite::ExpectedGammaEnergy(double ei, double ef, const vector<string> &dets)
+{
+    if (!fSettings.apply_recoil || fMass <= 0.) return ei - ef;
     bool   ok   = false;
     double cost = GetCosTheta(dets, &ok);
     if (!ok) cost = 0.;
-    eg = CXNRF::GammaEnergy(Ei, lf->energy, cost, fMass);
-    return true;
+    return CXNRF::GammaEnergy(ei, ef, cost, fMass);
+}
+
+namespace
+{
+    //! possible spins (x2, integers) and parity (+1, -1, 0: unknown) of a J^pi string: "1-", "(1,2)+", "3/2-", "1(-)"
+    void ParseJpi(const string &jpi, vector<int> &twoj, int &parity)
+    {
+        twoj.clear();
+        for (size_t i = 0; i < jpi.size();)
+        {
+            if (!isdigit((unsigned char)jpi[i]))
+            {
+                i++;
+                continue;
+            }
+            size_t j = i;
+            while (j < jpi.size() && isdigit((unsigned char)jpi[j])) j++;
+            int n = stoi(jpi.substr(i, j - i));
+            if (j + 1 < jpi.size() && jpi[j] == '/' && jpi[j + 1] == '2')
+            {
+                twoj.push_back(n);
+                j += 2;
+            } else
+                twoj.push_back(2 * n);
+            i = j;
+        }
+        bool plus = jpi.find('+') != string::npos, minus = jpi.find('-') != string::npos;
+        parity    = (plus == minus) ? 0 : (plus ? 1 : -1);
+    }
+} // namespace
+
+bool CXAnalysisSuite::DecayAllowed(const string &jpi_i, const string &jpi_f)
+{
+    vector<int> ji, jf;
+    int pi = 0, pf = 0;
+    ParseJpi(jpi_i, ji, pi);
+    ParseJpi(jpi_f, jf, pf);
+    if (ji.empty() || jf.empty()) return true;
+    bool same_parity_possible = (pi == 0 || pf == 0 || pi == pf);
+    for (int a : ji)
+        for (int b : jf)
+        {
+            int dj = abs(a - b); // x2
+            if (dj <= 2 && !(a == 0 && b == 0)) return true;   // dipole
+            if (dj == 4 && same_parity_possible) return true;  // E2
+        }
+    return false;
 }
 
 bool CXAnalysisSuite::GetExpectedPeakEnergy(const CXSuiteTransition &tr, const vector<string> &dets, const string &peak_type, double &e)

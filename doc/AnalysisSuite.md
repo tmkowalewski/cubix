@@ -90,7 +90,7 @@ Runs and detectors are usually created on the fly while you save fits (see [§5]
 |---|---|
 | Name | Free text, e.g. `6.77MeV`. |
 | Beam energy (keV) | Used to recognize which run a file belongs to. |
-| Beam FWHM (keV) | 0 if unknown. Stored for later use. |
+| Beam FWHM (keV) | 0 if unknown (then a percentage of the beam energy from the settings is used). Sets the beam window E_beam ± 2·FWHM. |
 | Notes | Free text. |
 
 The list of ROOT files that belong to a run grows automatically as you save fits from them.
@@ -279,6 +279,22 @@ Then click **Save fit result**: the save dialog will have the target and type pr
 
 If the detectors of the histogram aren't defined in the suite, the transition markers are drawn without the Doppler shift (cos θ = 0) and a warning is printed.
 
+### Branch markers (possible intermediate decays)
+
+The second row of the box marks where a level *could* decay to a lower level that it has no transition to yet. Use it to look for weak branches. Turn on **Branches of** and choose which levels decay in the combo:
+
+- **levels in the beam window** (default): the suite levels within E_beam ± 2·FWHM of the histogram's run. Two FWHM keep the weak lines of levels at the edges of the beam profile. The FWHM is the run's beam FWHM, or, when the run has none, a percentage of the beam energy set in the suite settings (3% by default).
+- **a single level**: pick it in the combo. While the combo is on a single level, clicking a level in the tree also selects it there.
+
+The final levels are all the suite levels below the decaying one, except those it already has a transition to, and except levels inside the beam window themselves: a decay between two beam-excited levels is too weak to see. Two checkboxes narrow or widen this:
+
+- **ENSDF**: also the ENSDF adopted levels that aren't in the suite yet, drawn in magenta and labelled `(ENSDF)`. In a dense level scheme this adds many markers (over 100 for one 6.7 MeV level in ⁷⁰Ge), so use it with a single level and zoom in.
+- **Jpi rule** (on by default): keep only decays possible as a dipole (E1/M1, no 0 → 0) or E2 (ΔJ = 2, same parity). A level with no or unparsable J^π is always kept; a list like `(1,2)+` is kept if any value fits.
+
+Candidates are dotted orange arrows labelled `?1708→1040`, at the energy with the recoil and Doppler correction for the histogram's detectors. They have no escape markers. Changing any of the options redraws the markers of the selected pad.
+
+**Click a candidate to fit it** (±8 keV range, as for a marker without an earlier fit). In the save dialog, the peak is preset to **\<new transition…\>** when the fit lies within the suggestion tolerance of the candidate, and the new-transition dialog opens with the initial and final levels preselected. An ENSDF final level is added to the suite at that point. Once saved, the candidate becomes a normal transition marker. If the fit slides onto a different peak (e.g. a background line nearby), the usual suggestions take over instead.
+
 ---
 
 ## 9. Browsing, editing and refitting
@@ -379,6 +395,7 @@ The **Settings** button opens these fields:
 | keV per unit of the captured beam energy | 1000 | `6.77` MeV → 6770 keV. |
 | Transition suggestion tolerance (keV) | 2 | Window for pre-selecting a transition or known line in the save dialog, and an ENSDF level in a new transition. |
 | Half-width of a fit started from a marker (keV) | 8 | Fit range around a marker's expected position, used when the suite has no earlier fit of that peak. |
+| Beam FWHM when a run has none (% of the beam energy) | 3 | Beam window E_beam ± 2·FWHM of the branch markers. |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
 
@@ -430,6 +447,7 @@ MySuite/
 | Efficiency- and live-time-corrected yields | Phase 2 (planned) |
 | Polarization asymmetry plots (horizontal vs. vertical, user-selectable ratio) | Phase 2 (planned) |
 | C1: spectrum markers (transitions, escapes, known lines; fitted status; click to fit) | ✅ Phase 2 |
+| Branch markers: possible decays of a level (beam window or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
 | C3: peak types (SE, DE, sum) attached to their transition, known lines (background, calibration), calibration check | ✅ Phase 2 |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |

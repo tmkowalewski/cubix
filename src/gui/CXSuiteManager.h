@@ -29,6 +29,7 @@ class TGTextView;
 class TGComboBox;
 class TGCheckButton;
 class TVirtualPad;
+class TH1;
 class CXSuiteMarker;
 class TGPopupMenu;
 class TH2;
@@ -83,6 +84,10 @@ class CXSuiteManager : public TGVerticalFrame
     TGCheckButton *fMarkEscapes     = nullptr;
     TGCheckButton *fMarkLines       = nullptr;
     TGCheckButton *fMarkAuto        = nullptr;
+    TGCheckButton *fMarkBranches    = nullptr; ///< candidate decays of a level to the lower levels
+    TGComboBox *fBranchLevel        = nullptr; ///< 0: levels in the beam window, else level id + 1
+    TGCheckButton *fBranchENSDF     = nullptr; ///< also ENSDF levels as final levels
+    TGCheckButton *fBranchJpi       = nullptr; ///< spin-parity selection rule
 
     struct PendingMarker
     {
@@ -90,8 +95,17 @@ class CXSuiteManager : public TGVerticalFrame
         int kind = 0, id = -1;
         std::string type;
         double energy = 0.;
+        double final_energy = -1.; ///< branch candidate: energy of the final level
         TVirtualPad *pad = nullptr;
     } fPendingMarker; //!
+    //! branch candidate fitted from a marker: preselects the new transition when its fit is saved
+    struct BranchHint
+    {
+        bool set = false;
+        int from_level = -1;
+        double final_energy = -1.;
+        double energy = 0.; ///< expected peak position
+    } fBranchHint; //!
     TGPopupMenu *fContextMenu = nullptr;
 
     std::deque<TreeRef> fRefs; //! user data of the tree items (deque: stable addresses)
@@ -128,6 +142,11 @@ class CXSuiteManager : public TGVerticalFrame
     void DrawMarkers();  ///< on the selected pad
     void ClearMarkers(); ///< of the selected pad
     void FitPendingMarker();
+    void RedrawMarkers();
+    //! candidate decays of the chosen level (or of the levels in the beam window) to the lower levels; returns how many
+    int DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const std::vector<std::string> &dets, int run_id);    ///< redraws the markers of the selected pad if it has some (marker options changed)
+    void FillBranchLevels(); ///< levels of the branch combo
+    void BranchOptionChanged() { RedrawMarkers(); }
     //! Called after a histogram is drawn: draws the markers when the automatic mode is on
     void AutoMarkers(TVirtualPad *pad);
     //! A marker was clicked: fits its peak (deferred, the marker is still handling the event)
@@ -171,7 +190,7 @@ class CXSuiteManager : public TGVerticalFrame
     void DrawMarkersOnPad(TVirtualPad *pad);
     void ClearMarkersOnPad(TVirtualPad *pad);
     //! Creates (or finds) a transition for a peak; -1 when cancelled. initial_level >= 0 preselects the initial level
-    int NewTransitionDialog(double eg, const std::vector<std::string> &dets, int initial_level = -1);
+    int NewTransitionDialog(double eg, const std::vector<std::string> &dets, int initial_level = -1, double final_energy = -1.);
     Bool_t Confirm(const TString &title, const TString &message);
 
     void WriteSnapshot(int obs_id, CXFit *fit, int peak_index);
