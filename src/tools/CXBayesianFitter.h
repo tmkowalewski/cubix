@@ -27,6 +27,7 @@
 #ifndef CXBayesianFitter_H
 #define CXBayesianFitter_H
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -68,6 +69,8 @@ class CXBayesianFitter
         double proposal_scale = -1.; ///< covariance scale of the proposal, < 0: 2.38^2 / number of free parameters
         unsigned int seed  = 0;      ///< 0: random seed
         int print_level    = 0;
+        /// set to true from another thread to stop the sampling (Run() then fails with "stopped")
+        const std::atomic<bool> *stop = nullptr;
     };
 
     /// Model function of a curve: y(x; parameters)

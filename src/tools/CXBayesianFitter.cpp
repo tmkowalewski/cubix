@@ -422,6 +422,13 @@ bool CXBayesianFitter::Run()
     fTracePoints.push_back(fBestPoint);
     for (int step = 0; step < fSettings.steps; step++)
     {
+        if (fSettings.stop && fSettings.stop->load(std::memory_order_relaxed))
+        {
+            msg.setGlobalKillBelow(old_level);
+            ResetResults();
+            fError = "stopped";
+            return false;
+        }
         // mixture of the Gaussian (symmetric) and of a uniform draw in the ranges (independent of the current point,
         // same density both ways inside the ranges): symmetric
         bool uniform = fSettings.uniform_frac > 0. && rnd->Rndm() < fSettings.uniform_frac;

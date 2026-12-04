@@ -19,11 +19,20 @@ The **Fitting Method** section (formerly *Minimizer*) holds:
 | **Confidence band** | Draws the band of the fitted curve (stippled red). |
 | **Level (%)** | Level of the band, and of the Bayesian credible intervals (default 68.27 %). |
 
+### Running a fit
+
+Peak and background fits run in a background thread, so the window stays usable while a long (Bayesian) fit runs. The results are printed in the terminal and the curves are drawn when the fit ends; the 1DPlayer has no results box any more.
+- **Stop** (between *Fit* and *Clear*, in both the Background Fit and Peak Fit groups) stops the running fit and the queued ones. A stopped fit gives no result. Stop is greyed out when nothing runs.
+- Fits run one at a time: fitting several fits of a pad, or a peak fit and a background fit, queues them.
+- The fit uses the settings at the moment *Fit* was pressed; changing the panel meanwhile affects the next fit only. Arrows moved during the fit are taken into account when it ends.
+- *Clear* during a fit stops it first.
+- Refits from the analysis suite run synchronously, as before.
+
 ### Peak fit
 
 - **Likelihood:** the same as the minimizer's. With the `L` fit option (the default `ILME` has it) it is the binned Poisson likelihood; without it, χ² with the bin errors. With `I`, the model is integrated over each bin.
 - **Priors:** flat within the parameter limits of the fit (FWHM, tails, position ± FWHM, height between 0 and twice its start value, …). Fixed and linked parameters stay fixed.
-- **Results** in the fit results box:
+- **Results**, printed in the terminal:
   - Each parameter is the posterior mean, with the posterior standard deviation as its error.
   - **Mean** and **Area** also show the central credible interval at the chosen level: `Mean : 1039.658 (0.054) [1039.603, 1039.711]`.
   - The **area** is computed for every posterior sample, so the correlations between height, FWHM and tails are included. The frequentist area error combines the height and FWHM errors as if they were independent, which overestimates it when they are anti-correlated (the usual case).

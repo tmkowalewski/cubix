@@ -34,6 +34,7 @@
 #include <iostream>
 #include <fstream>
 
+#include "TROOT.h"
 #include "TRint.h"
 #include "TString.h"
 #include "TEnv.h"
@@ -126,6 +127,9 @@ void Terminate()
 
 int main(int argc, char **argv)
 {
+    // peak and background fits run in a worker thread (CXHist1DPlayer): ROOT's global state must be locked
+    ROOT::EnableThreadSafety();
+
     if(getenv("CUBIX_SYS") == nullptr) {
         cout<<"Environment variable: CUBIX_SYS needs to be define ==> EXIT"<<endl;
         return 1;

@@ -43,8 +43,11 @@
 #include "TROOT.h"
 #include "TSpectrum.h"
 #include "TSystem.h"
+#include "TTimer.h"
 
+#include <deque>
 #include <iostream>
+#include <thread>
 
 // #if (OS_TYPE == OS_LINUX)
 #include "TGResourcePool.h"
@@ -240,6 +243,12 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     DoBgdFit->SetTextColor(CXred);
     fHorizontalFrame->AddFrame(DoBgdFit, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 5, 10, 0, 0));
 
+    fStopBgdFitButton = new TGTextButton(fHorizontalFrame, "Stop");
+    fStopBgdFitButton->SetToolTipText("Stops the running fit (it runs in the background) and the queued ones");
+    fStopBgdFitButton->Connect("Clicked()", "CXHist1DPlayer", this, "StopFit()");
+    fStopBgdFitButton->SetEnabled(kFALSE);
+    fHorizontalFrame->AddFrame(fStopBgdFitButton, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 5, 10, 0, 0));
+
     TGTextButton* ClearBgdFit = new TGTextButton(fHorizontalFrame, "Clear");
     ClearBgdFit->SetTextColor(CXred);
     ClearBgdFit->Connect("Clicked()", "CXHist1DPlayer", this, "ClearFits()");
@@ -275,6 +284,12 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     DoFit->Connect("Clicked()", "CXHist1DPlayer", this, "DoFit()");
     DoFit->SetTextColor(CXred);
     fHorizontalFrame->AddFrame(DoFit, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 5, 10, 0, 0));
+
+    fStopFitButton = new TGTextButton(fHorizontalFrame, "Stop");
+    fStopFitButton->SetToolTipText("Stops the running fit (it runs in the background) and the queued ones");
+    fStopFitButton->Connect("Clicked()", "CXHist1DPlayer", this, "StopFit()");
+    fStopFitButton->SetEnabled(kFALSE);
+    fHorizontalFrame->AddFrame(fStopFitButton, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 5, 10, 0, 0));
 
     TGTextButton* ClearFit = new TGTextButton(fHorizontalFrame, "Clear");
     ClearFit->SetTextColor(CXred);
@@ -454,7 +469,7 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     fGroupFrame = new TGGroupFrame(MotherFrame, "Fit results", kVerticalFrame);
     fGroupFrame->SetTextColor(CXblue);
     fGroupFrame->SetTitlePos(TGGroupFrame::kLeft); // right aligned
-    AddFrame(fGroupFrame, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandY | kLHintsExpandX, 3, 3, 0, 0));
+    AddFrame(fGroupFrame, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, 3, 3, 0, 0));
 
     fSuiteLabel = new TGLabel(fGroupFrame, "Analysis suite: none");
     fSuiteLabel->SetTextJustify(kTextLeft);
@@ -482,10 +497,6 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
                           new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 0, 5));
 
 
-    fFitResultsBox = new TGListBox(fGroupFrame);
-    fFitResultsBox->GetContainer()->RemoveInput(kButtonReleaseMask | kButtonMotionMask);
-    fGroupFrame->AddFrame(fFitResultsBox, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY, -10, -10, 0, 0));
-
     HandleMyButton();
 
     fListOfFitObjects = new TList;
@@ -501,10 +512,146 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     fTrash->SetOwner();
 }
 
+// ---- fits in a worker thread
+
+struct CXHist1DPlayer::FitJobs
+{
+    struct Job
+    {
+        TObject*                                    owner = nullptr;
+        std::function<void(const std::atomic<bool>&)> work;
+        std::function<void(bool)>                   finish;
+    };
+    std::deque<Job>   queue;
+    Job               running;
+    bool              active = false;
+    std::thread       thread;
+    std::atomic<bool> stop{false}, done{false};
+    TTimer*           timer = nullptr;
+
+    void StartNext()
+    {
+        if (active || queue.empty()) return;
+        running = std::move(queue.front());
+        queue.pop_front();
+        stop   = false;
+        done   = false;
+        active = true;
+        auto work = running.work;
+        thread    = std::thread([this, work] {
+            try
+            {
+                work(stop);
+            } catch (const std::exception& e)
+            {
+                cerr << "Fit thread: " << e.what() << endl;
+            } catch (...)
+            {
+                cerr << "Fit thread: unknown exception" << endl;
+            }
+            done = true;
+        });
+    }
+};
+
 CXHist1DPlayer::~CXHist1DPlayer()
 {
+    if (fJobs)
+    {
+        fJobs->queue.clear();
+        fJobs->stop = true;
+        if (fJobs->thread.joinable()) fJobs->thread.join();
+        delete fJobs->timer;
+        delete fJobs;
+        fJobs = nullptr;
+    }
     EmptyTrash();
 }
+
+void CXHist1DPlayer::QueueFitJob(TObject* owner, std::function<void(const std::atomic<bool>&)> work,
+                                 std::function<void(bool)> finish)
+{
+    if (fJobs == nullptr)
+    {
+        fJobs        = new FitJobs;
+        fJobs->timer = new TTimer(50);
+        fJobs->timer->Connect("Timeout()", "CXHist1DPlayer", this, "CheckFitJobs()");
+    }
+    fJobs->queue.push_back({owner, std::move(work), std::move(finish)});
+    fJobs->StartNext();
+    fJobs->timer->TurnOn();
+    if (fStopFitButton) fStopFitButton->SetEnabled(kTRUE);
+    if (fStopBgdFitButton) fStopBgdFitButton->SetEnabled(kTRUE);
+}
+
+void CXHist1DPlayer::CheckFitJobs()
+{
+    if (fJobs == nullptr) return;
+    if (fJobs->active && fJobs->done)
+    {
+        if (fJobs->thread.joinable()) fJobs->thread.join();
+        fJobs->active = false;
+        auto finish   = std::move(fJobs->running.finish);
+        bool stopped  = fJobs->stop;
+        fJobs->running = FitJobs::Job();
+        if (finish) finish(stopped);
+        fJobs->StartNext();
+    }
+    if (!fJobs->active && fJobs->queue.empty())
+    {
+        fJobs->timer->TurnOff();
+        if (fStopFitButton) fStopFitButton->SetEnabled(kFALSE);
+        if (fStopBgdFitButton) fStopBgdFitButton->SetEnabled(kFALSE);
+    }
+}
+
+void CXHist1DPlayer::StopFit()
+{
+    if (!IsFitting())
+    {
+        gbash_color->InfoMessage("No fit running");
+        return;
+    }
+    // queued fits never started: their finish cleans up
+    auto queued = std::move(fJobs->queue);
+    fJobs->queue.clear();
+    for (auto& j : queued)
+        if (j.finish) j.finish(true);
+    if (fJobs->active)
+    {
+        fJobs->stop = true;
+        gbash_color->InfoMessage("Stopping the fit...");
+    }
+    CheckFitJobs();
+}
+
+void CXHist1DPlayer::CancelFits(TObject* owner)
+{
+    if (fJobs == nullptr) return;
+    for (auto it = fJobs->queue.begin(); it != fJobs->queue.end();)
+        it = (it->owner == owner) ? fJobs->queue.erase(it) : it + 1;
+    if (fJobs->active && fJobs->running.owner == owner)
+    {
+        fJobs->stop = true;
+        if (fJobs->thread.joinable()) fJobs->thread.join();
+        fJobs->active  = false;
+        fJobs->running = FitJobs::Job();
+        fJobs->StartNext();
+    }
+    CheckFitJobs();
+}
+
+Bool_t CXHist1DPlayer::IsFitPending(TObject* owner)
+{
+    if (fJobs == nullptr) return kFALSE;
+    if (fJobs->active && fJobs->running.owner == owner) return kTRUE;
+    for (auto& j : fJobs->queue)
+        if (j.owner == owner) return kTRUE;
+    return kFALSE;
+}
+
+Bool_t CXHist1DPlayer::IsFitting()
+{ return fJobs && (fJobs->active || !fJobs->queue.empty()); }
 
 void CXHist1DPlayer::EmptyTrash()
 {
@@ -707,7 +854,7 @@ void CXHist1DPlayer::HandleMouse(Int_t EventType, Int_t EventX, Int_t EventY, TO
         if (EventType == kButton1Double)
         {
             DoNewFit = false;
-            fCurrentFit->Fit();
+            fCurrentFit->Fit(kTRUE);
             fListOfFitObjectsSaved->Add(fCurrentFit->Clone());
             fCurrentFit = nullptr;
         }
@@ -727,7 +874,7 @@ void CXHist1DPlayer::HandleMouse(Int_t EventType, Int_t EventX, Int_t EventY, TO
         if (EventType == kButton1Double)
         {
             DoNewBgdFit = false;
-            fCurrentBgdFit->Fit();
+            fCurrentBgdFit->Fit(kTRUE);
             fCurrentBgdFit = nullptr;
         }
     }
@@ -737,8 +884,6 @@ void CXHist1DPlayer::HandleMouse(Int_t EventType, Int_t EventX, Int_t EventY, TO
 
 void CXHist1DPlayer::ClearFits()
 {
-    fFitResultsBox->RemoveAll();
-
     TVirtualPad* pad = fMainWindow->GetSelectedPad();
 
     if (pad == nullptr)
@@ -807,8 +952,6 @@ void CXHist1DPlayer::DoFit()
 {
     fListOfFitObjectsSaved->Clear();
 
-    fFitResultsBox->RemoveAll();
-
     TVirtualPad* pad = fMainWindow->GetSelectedPad();
 
     if (pad == nullptr)
@@ -823,7 +966,7 @@ void CXHist1DPlayer::DoFit()
         if (pad == fit->GetPad())
         {
             fListOfFitObjectsSaved->Add(fit->Clone());
-            fit->Fit();
+            fit->Fit(kTRUE);
         }
     }
 
@@ -835,12 +978,10 @@ void CXHist1DPlayer::DoFit()
 
 void CXHist1DPlayer::DoBgdFit()
 {
-    fFitResultsBox->RemoveAll();
-
     for (int i = 0; i < fListOfBgdFitObjects->GetEntries(); i++)
     {
         CXBgdFit* fit = (CXBgdFit*)fListOfBgdFitObjects->At(i);
-        fit->Fit();
+        fit->Fit(kTRUE);
     }
 
     fMainWindow->RefreshPads();
@@ -978,43 +1119,6 @@ void CXHist1DPlayer::HandleMyButton()
             fNE_FWHM[2]->SetState(true);
         }
     }
-}
-
-void CXHist1DPlayer::PrintInListBox(TString mess, Int_t Type)
-{
-    // #if (OS_TYPE == OS_LINUX)
-    // font and GC are created once: GetGC(..,kTRUE) allocates a new X GC on every call
-    static const TGFont *ufont = nullptr;
-    static TGGC *uGC = nullptr;
-    if (uGC == nullptr) {
-        ufont = gClient->GetFont("-*-courier-medium-r-*-*-12-*-*-*-*-*-iso8859-1");
-        if (!ufont)
-            ufont = gClient->GetResourcePool()->GetDefaultFont();
-        GCValues_t val;
-        val.fMask = kGCFont;
-        val.fFont = ufont->GetFontHandle();
-        uGC = gClient->GetGC(&val, kTRUE);
-    }
-
-    TGTextLBEntry* entry =
-        new TGTextLBEntry(fFitResultsBox->GetContainer(), new TGString(mess), fFitResultsBox->GetNumberOfEntries() + 1,
-                          uGC->GetGC(), ufont->GetFontStruct());
-    // #else
-    //     TGTextLBEntry *entry = new TGTextLBEntry(fFitResultsBox->GetContainer(), new TGString(mess),
-    //     fFitResultsBox->GetNumberOfEntries()+1);
-    // #endif
-
-    if (Type == kError)
-        entry->SetBackgroundColor((Pixel_t)0xff0000);
-    else if (Type == kInfo)
-        entry->SetBackgroundColor((Pixel_t)0x87a7d2);
-    else if (Type == kWarning)
-        entry->SetBackgroundColor((Pixel_t)0xdfdf44);
-    else if (Type == kPrint)
-        entry->SetBackgroundColor((Pixel_t)0x90f269);
-
-    fFitResultsBox->AddEntry((TGLBEntry*)entry, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX));
-    fFitResultsBox->Layout();
 }
 
 void CXHist1DPlayer::UpdateMethod()
@@ -1295,7 +1399,6 @@ void CXHist1DPlayer::RestoreFit(TH1* hist, TVirtualPad* pad, const CXFitRecord& 
     if (record.bind_rt) fCurrentFit->BindRT(true);
 
     DoNewFit = false;
-    fFitResultsBox->RemoveAll();
     fCurrentFit->Fit();
     fListOfFitObjectsSaved->Add(fCurrentFit->Clone());
     fCurrentFit = nullptr;

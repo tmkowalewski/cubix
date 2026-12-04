@@ -36,6 +36,7 @@
 
 #include "TObject.h"
 
+#include <atomic>
 #include <vector>
 
 class CXHist1DPlayer;
@@ -62,6 +63,9 @@ private:
 
     CXWorkspace *fWorkspace = nullptr;
 
+    const std::atomic<bool> *fStopFlag = nullptr; //! raised by Stop: the model returns 0
+    Bool_t fUpdatePending = false;                //! arrows changed while the fit was running
+
 public:
     CXBgdFit(TH1 *hist, TVirtualPad *pad, CXHist1DPlayer *player, CXWorkspace *_workspace=nullptr);
     ~CXBgdFit();
@@ -71,7 +75,8 @@ public:
     void AddArrow(Double_t Energy);
     void RemoveArrow(CXArrow *arrow = nullptr);
     void Update();
-    void Fit();
+    //! async: in the player's worker thread, results drawn when it ends (GUI); else synchronous
+    void Fit(Bool_t async = kFALSE);
 
     TVirtualPad *GetPad() {return fPad;}
 

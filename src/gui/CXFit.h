@@ -38,6 +38,7 @@
 
 #include "CXAnalysisSuite.h"
 
+#include <atomic>
 #include <sstream>
 #include <vector>
 
@@ -76,6 +77,13 @@ class CXFit : public TObject
     Bool_t fBindLT   = false;
     Bool_t fBindRT   = false;
 
+    // state of the running fit (set by Fit(), read by the model, possibly in the worker thread)
+    const std::atomic<bool>* fStopFlag      = nullptr; //! raised by Stop: the model returns 0
+    Bool_t                   fUseBindFWHM   = false;   //! links of the last fit
+    Bool_t                   fUseBindLT     = false;   //!
+    Bool_t                   fUseBindRT     = false;   //!
+    Bool_t                   fUpdatePending = false;   //! arrows changed while the fit was running
+
     CXFitRecord fRecord;           //! structured result of the last fit
     Bool_t      fHasResult = false; //!
 
@@ -93,7 +101,8 @@ class CXFit : public TObject
     void RemoveArrow(CXArrow* arrow = nullptr);
     void DrawArrows();
     void Update();
-    void Fit();
+    //! async: in the player's worker thread, results drawn when it ends (GUI); else synchronous
+    void Fit(Bool_t async = kFALSE);
 
     Double_t DoubleTailedStepedGaussian(Double_t* xx, Double_t* pp);
     Double_t StepedBackground(Double_t* xx, Double_t* pp);

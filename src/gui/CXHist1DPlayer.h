@@ -41,6 +41,8 @@
 #include "TGNumberEntry.h"
 #include "TObject.h"
 
+#include <atomic>
+#include <functional>
 #include <memory>
 
 using namespace std;
@@ -123,8 +125,11 @@ class CXHist1DPlayer : public TGVerticalFrame
     TF1*   fResidue             = nullptr;
     TList* fListOfPeakFunctions = nullptr;
 
-    TGListBox*                        fFitResultsBox = nullptr;
     TGLabel*                          fSuiteLabel    = nullptr;
+    TGTextButton*                     fStopFitButton    = nullptr; ///< peak fit group
+    TGTextButton*                     fStopBgdFitButton = nullptr; ///< background fit group
+    struct FitJobs;
+    FitJobs* fJobs = nullptr; //! fits running in a worker thread (one at a time, queued)
     TGTextButton*                     fMCMCButton    = nullptr;
     std::shared_ptr<CXBayesianFitter> fLastBayes;      //! sampler of the last fit, if Bayesian
     TString                           fLastBayesTitle; //!
@@ -157,8 +162,19 @@ class CXHist1DPlayer : public TGVerticalFrame
     void HandleMouse(Int_t EventType, Int_t EventX, Int_t EventY, TObject* selected);
     void HandleMyButton();
 
-    TGListBox* GetFitResultsBox() { return fFitResultsBox; }
-    void       PrintInListBox(TString mess, Int_t Type);
+    //! Runs work(stop) in the worker thread after the jobs already queued, then finish(stopped) in the GUI thread.
+    //! work must check stop often and return early when it is set. owner: the fit, for CancelFits
+    void QueueFitJob(TObject* owner, std::function<void(const std::atomic<bool>&)> work,
+                     std::function<void(bool)> finish);
+    //! Stops the running fit and drops the queued ones (Stop buttons)
+    void StopFit();
+    //! Stops and waits for the jobs of owner, without calling their finish (owner is being cleared or deleted)
+    void CancelFits(TObject* owner);
+    //! A job of owner is queued or running
+    Bool_t IsFitPending(TObject* owner);
+    Bool_t IsFitting();
+    //! Timer: calls the finish of the job that ended, starts the next one
+    void CheckFitJobs();
 
     CXMainWindow* GetMainWindow() { return fMainWindow; }
     void          SetMainWindow(CXMainWindow* w);

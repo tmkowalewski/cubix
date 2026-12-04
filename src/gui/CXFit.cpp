@@ -92,6 +92,7 @@ TObject* CXFit::Clone(const char* newname) const
 
 CXFit::~CXFit()
 {
+    if (fPlayer) fPlayer->CancelFits(this); // a running fit uses this object
     // Drawn objects carry kMustCleanup: deleting them also removes them from any pad.
     // The pad itself is not touched here, it may already be gone.
     delete fListOfArrows;
@@ -154,6 +155,12 @@ void CXFit::DrawArrows()
 
 void CXFit::Update()
 {
+    // the running fit reads the peak and background energies: apply the change when it ends
+    if (fPlayer && fPlayer->IsFitPending(this))
+    {
+        fUpdatePending = true;
+        return;
+    }
     fEnergies.clear();
     fBackgd.clear();
     fFixedMean.clear();
@@ -210,6 +217,7 @@ void CXFit::Update()
 
 void CXFit::Clear(TVirtualPad* pad)
 {
+    if (fPlayer) fPlayer->CancelFits(this);
     if (pad == nullptr) pad = fPad;
 
     if (pad)
@@ -238,9 +246,19 @@ void CXFit::Clear(TVirtualPad* pad)
     }
 }
 
-void CXFit::Fit()
+void CXFit::Fit(Bool_t async)
 {
     if (fListOfArrows->GetEntries() < 3) { return; }
+
+    if (fPlayer && fPlayer->IsFitPending(this))
+    {
+        if (async)
+        {
+            gbash_color->WarningMessage("This fit is already running: wait for it or press Stop");
+            return;
+        }
+        fPlayer->CancelFits(this);
+    }
 
     if (fPad == nullptr)
     {
@@ -340,6 +358,10 @@ void CXFit::Fit()
     bool bindFWHM = fBindFWHM || (fPlayer->fLinkFWHM && fPlayer->fLinkFWHM->GetState() == kButtonDown);
     bool bindLT   = fBindLT || (fPlayer->fLinkLT && fPlayer->fLinkLT->GetState() == kButtonDown);
     bool bindRT   = fBindRT || (fPlayer->fLinkRT && fPlayer->fLinkRT->GetState() == kButtonDown);
+    // the model reads these (not the check boxes): they cannot change while the fit runs
+    fUseBindFWHM = bindFWHM;
+    fUseBindLT   = bindLT;
+    fUseBindRT   = bindRT;
 
     for (auto i = 0U; i < fEnergies.size(); i++)
     {
@@ -420,10 +442,188 @@ void CXFit::Fit()
     TString FitOpt = "R0NS";
     if (fPlayer->GetPrintLevel() > 0) FitOpt += "V";
     FitOpt += fPlayer->fFitOptions->GetText();
-    TFitResultPtr r = fHistogram->Fit(fFitFunction, FitOpt.Data());
-
-    if (fPlayer->fFixAmpli->GetState() == kButtonDown)
+    // ---- snapshot of everything the worker and the end of the fit read: the GUI may change meanwhile
+    struct Job
     {
+        std::unique_ptr<TH1>              hist; ///< private copy: the displayed one is redrawn while the fit runs
+        TFitResultPtr                     r;
+        std::shared_ptr<CXBayesianFitter> bayes = std::make_shared<CXBayesianFitter>();
+        bool                              bayes_ok = false, bayes_warn = false;
+        std::string                       bayes_msg;
+        bool   fix_ampli = false, bayesian = false, use_lt = false, use_rt = false, show_band = false;
+        int    steps = 0, burn_in = 0, print_level = 0;
+        double cl = 0.6827;
+        CXFitSettings settings;
+    };
+    auto job = std::make_shared<Job>();
+    job->hist.reset(dynamic_cast<TH1*>(fHistogram->Clone()));
+    job->hist->SetDirectory(nullptr);
+    job->fix_ampli   = fPlayer->fFixAmpli->GetState() == kButtonDown;
+    job->bayesian    = fPlayer->IsBayesian();
+    job->use_lt      = fPlayer->fUseLT->GetState() == kButtonDown;
+    job->use_rt      = fPlayer->fUseRT->GetState() == kButtonDown;
+    job->show_band   = fPlayer->ShowBand();
+    job->steps       = fPlayer->GetMCMCSteps();
+    job->burn_in     = fPlayer->GetMCMCBurnIn();
+    job->print_level = fPlayer->GetPrintLevel();
+    job->cl          = fPlayer->GetBandCL();
+    job->settings    = fPlayer->GetFitSettings();
+
+    // the residue of the previous result evaluates fFitFunction, which the worker changes: off the pad
+    delete fResidue;
+    fResidue = nullptr;
+
+    // ---- worker thread: minimizer fits, then MCMC
+    auto work = [this, job, FitOpt, NPars, bindFWHM, bindLT, bindRT](const std::atomic<bool>& stop) {
+        fStopFlag = &stop;
+        TH1* hist = job->hist.get();
+        TFitResultPtr r = hist->Fit(fFitFunction, FitOpt.Data());
+
+        if (stop) return;
+        if (job->fix_ampli)
+        {
+
+            // background under each peak
+            for (auto i = 0U; i < fEnergies.size(); i++)
+            {
+                Double_t e     = fEnergies[i];
+                Double_t Ampli = hist->GetBinContent(hist->FindBin(e)) - StepedBackground(&e, fFitFunction->GetParameters());
+                fFitFunction->FixParameter(4 + i * 6 + 0, Ampli);
+            }
+
+            r = hist->Fit(fFitFunction, FitOpt.Data());
+        }
+
+        if (stop) return;
+        if (bindFWHM || bindLT || bindRT)
+        {
+            if (bindFWHM)
+            {
+                for (auto i = 1U; i < fEnergies.size(); i++)
+                {
+                    fFitFunction->FixParameter(4 + i * 6 + 2, fFitFunction->GetParameter(4 + 0 * 6 + 2));
+                }
+            }
+            if (bindLT)
+            {
+                for (auto i = 1U; i < fEnergies.size(); i++)
+                {
+                    fFitFunction->FixParameter(4 + i * 6 + 3, fFitFunction->GetParameter(4 + 0 * 6 + 3));
+                }
+            }
+            if (bindRT)
+            {
+                for (auto i = 1U; i < fEnergies.size(); i++)
+                {
+                    fFitFunction->FixParameter(4 + i * 6 + 4, fFitFunction->GetParameter(4 + 0 * 6 + 4));
+                }
+            }
+            r = hist->Fit(fFitFunction, FitOpt.Data());
+        }
+
+        job->r = r;
+        if (r.Get() == nullptr || stop) return;
+
+        // Bayesian method: sample the posterior from the minimizer result (start point and proposal covariance),
+        // same likelihood as the minimizer (Poisson with the L option, else chi2), flat priors within the limits
+        TString         Opt = FitOpt;
+        Opt.ToUpper();
+        CXBayesianFitter& bayes = *job->bayes; // kept by the player for the MCMC plots
+        if (job->bayesian)
+        {
+            auto& st          = bayes.GetSettings();
+            st.steps          = job->steps;
+            st.burn_in        = job->burn_in;
+            st.cl             = job->cl;
+            st.print_level    = job->print_level;
+            st.stop           = &stop;
+            bool poisson      = Opt.Contains("L");
+            bool integral     = Opt.Contains("I");
+            TStopwatch watch;
+            if (bayes.SetupHistogramFit(fHistogram, fFitFunction, {{fBackgd[0], fBackgd[1]}}, poisson, integral, r.Get()) &&
+                bayes.Run())
+            {
+                bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations
+                job->bayes_ok = true;
+                // MCMC plots: one row per peak with its centroid, FWHM (none when fixed or linked to peak 0) and area
+                std::vector<std::pair<std::string, std::vector<std::string>>> diag;
+                for (auto i = 0U; i < fEnergies.size(); i++)
+                    diag.push_back({Form("Peak %u", i),
+                                    {fFitFunction->GetParName(4 + i * 6 + 1), fFitFunction->GetParName(4 + i * 6 + 2),
+                                     Form("Area (peak %u)", i)}});
+                bayes.SetDiagnosticsGroups(diag);
+                job->bayes_msg = Form("Bayesian fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s (%s likelihood)",
+                                              st.steps, st.burn_in, 100. * bayes.GetAcceptanceRate(), watch.RealTime(),
+                                              poisson ? "Poisson" : "chi2");
+            } else
+            {
+                job->bayes_msg  = Form("Bayesian fit failed (%s): minimizer result kept", bayes.GetError().c_str());
+                job->bayes_warn = true;
+            }
+        }
+
+    };
+
+    // ---- GUI thread: results, drawing, record
+    auto finish = [this, job, FitOpt, NPars, bindFWHM, bindLT, bindRT](bool stopped) {
+        fStopFlag = nullptr;
+        auto apply_pending_update = [this]() {
+            if (fUpdatePending)
+            {
+                fUpdatePending = false;
+                Update();
+            }
+        };
+        if (stopped)
+        {
+            gbash_color->WarningMessage("Fit stopped: no result");
+            fPlayer->GetMainWindow()->RefreshPads();
+            apply_pending_update();
+            return;
+        }
+        if (!job->bayes_msg.empty())
+        {
+            if (job->bayes_warn)
+                gbash_color->WarningMessage(job->bayes_msg.c_str());
+            else
+                gbash_color->InfoMessage(job->bayes_msg.c_str());
+        }
+        TFitResultPtr r = job->r;
+        if (r.Get() == nullptr)
+        {
+            gbash_color->WarningMessage("Oups... Error in fitting histogram");
+            apply_pending_update();
+            return;
+        }
+        if (fPad) fPad->cd();
+        auto              bayes_ptr = job->bayes;
+        CXBayesianFitter& bayes     = *bayes_ptr;
+        bool              bayes_ok  = job->bayes_ok;
+        // linked FWHM / tails: the parameter of peak 0 is the fitted (or sampled) one, those of the other peaks are fixed
+        // copies. Give the copies its value and its error, so that each peak reports the shared value with its uncertainty
+        // (a fixed parameter has no error of its own)
+        for (auto i = 1U; i < fEnergies.size(); i++)
+            for (int k : {bindFWHM ? 2 : -1, bindLT ? 3 : -1, bindRT ? 4 : -1})
+                if (k >= 0)
+                {
+                    fFitFunction->SetParameter(4 + i * 6 + k, fFitFunction->GetParameter(4 + k));
+                    fFitFunction->SetParError(4 + i * 6 + k, fFitFunction->GetParError(4 + k));
+                }
+
+        // structured copy of the fit, used by the analysis suites
+        fRecord.range_min = fBackgd[0];
+        fRecord.range_max = fBackgd[1];
+        fRecord.bind_fwhm = bindFWHM;
+        fRecord.bind_lt   = bindLT;
+        fRecord.bind_rt   = bindRT;
+        fRecord.valid     = r->IsValid();
+        fRecord.chi2      = r->Chi2();
+        fRecord.ndf       = r->Ndf();
+        fRecord.pvalue    = r->Prob();
+        fRecord.params.assign(fFitFunction->GetParameters(), fFitFunction->GetParameters() + NPars);
+        fRecord.param_errors.assign(fFitFunction->GetParErrors(), fFitFunction->GetParErrors() + NPars);
+        fRecord.settings = job->settings;
+        if (fWorkspace) fRecord.workspace = fWorkspace->GetName();
 
         // Extract Background
         delete fBackFunction;
@@ -431,432 +631,318 @@ void CXFit::Fit()
             "Background", [this](double* x, double* p) -> double { return this->StepedBackground(x, p); }, fBackgd[0],
             fBackgd[1], NPars);
         fBackFunction->SetParameters(fFitFunction->GetParameters());
+        fBackFunction->SetNpx(1000);
+
+        fBackFunction->SetLineColor(kBlue);
+        fBackFunction->Draw("same");
+
+        // Extract Residue
+        delete fResidue;
+        fResidue = new TF1(
+            "Residue", [this](double* x, double* p) -> double { return this->Residue(x, p); }, fBackgd[0], fBackgd[1],
+            NPars);
+        fResidue->SetParameters(fFitFunction->GetParameters());
+        fResidue->SetNpx(1000);
+
+        fResidue->SetLineWidth(1);
+        fResidue->SetLineColor(kBlack);
+        fResidue->Draw("same");
+
+        ostringstream text;
+
+        text << "Fit results :";
+        cout << text.str() << endl;
+        fsavedStream << text.str() << endl;
+        text.str("");
+        text << "Status: ";
+        if (r->IsValid())
+            text << " Successeful" << endl;
+        else
+            text << " Failed" << endl;
+        cout << text.str();
+        fsavedStream << text.str();
+        text.str("");
+
+        if (bayes_ok)
+        {
+            text << "Bayesian (posterior mean (sd) [" << setprecision(4) << 100. * bayes.GetSettings().cl << "% interval])";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+        }
+        text << "Chi2  = " << r->Chi2();
+        cout << text.str() << endl;
+        fsavedStream << text.str() << endl;
+        text.str("");
+        text << "Ndf   = " << r->Ndf();
+        cout << text.str() << endl;
+        fsavedStream << text.str() << endl;
+        text.str("");
+        text << "P val = " << r->Prob();
+        cout << text.str() << endl;
+        fsavedStream << text.str() << endl;
+        text.str("");
+
+        fListOfPeaks->Clear();
 
         for (auto i = 0U; i < fEnergies.size(); i++)
         {
-            Double_t Ampli =
-                fHistogram->GetBinContent(fHistogram->FindBin(fEnergies[i])) - fBackFunction->Eval(fEnergies[i]);
-            fFitFunction->FixParameter(4 + i * 6 + 0, Ampli);
-        }
-
-        r = fHistogram->Fit(fFitFunction, FitOpt.Data());
-    }
-
-    if (bindFWHM || bindLT || bindRT)
-    {
-        if (bindFWHM)
-        {
-            for (auto i = 1U; i < fEnergies.size(); i++)
-            {
-                fFitFunction->FixParameter(4 + i * 6 + 2, fFitFunction->GetParameter(4 + 0 * 6 + 2));
-            }
-        }
-        if (bindLT)
-        {
-            for (auto i = 1U; i < fEnergies.size(); i++)
-            {
-                fFitFunction->FixParameter(4 + i * 6 + 3, fFitFunction->GetParameter(4 + 0 * 6 + 3));
-            }
-        }
-        if (bindRT)
-        {
-            for (auto i = 1U; i < fEnergies.size(); i++)
-            {
-                fFitFunction->FixParameter(4 + i * 6 + 4, fFitFunction->GetParameter(4 + 0 * 6 + 4));
-            }
-        }
-        r = fHistogram->Fit(fFitFunction, FitOpt.Data());
-    }
-
-    if (r.Get() == nullptr)
-    {
-        gbash_color->WarningMessage("Oups... Error in fitting histogram");
-        return;
-    }
-
-    // Bayesian method: sample the posterior from the minimizer result (start point and proposal covariance),
-    // same likelihood as the minimizer (Poisson with the L option, else chi2), flat priors within the limits
-    TString         Opt = FitOpt;
-    Opt.ToUpper();
-    auto             bayes_ptr = std::make_shared<CXBayesianFitter>(); // kept by the player for the MCMC plots
-    CXBayesianFitter& bayes    = *bayes_ptr;
-    bool             bayes_ok = false;
-    if (fPlayer->IsBayesian())
-    {
-        auto& st          = bayes.GetSettings();
-        st.steps          = fPlayer->GetMCMCSteps();
-        st.burn_in        = fPlayer->GetMCMCBurnIn();
-        st.cl             = fPlayer->GetBandCL();
-        st.print_level    = fPlayer->GetPrintLevel();
-        bool poisson      = Opt.Contains("L");
-        bool integral     = Opt.Contains("I");
-        TStopwatch watch;
-        if (bayes.SetupHistogramFit(fHistogram, fFitFunction, {{fBackgd[0], fBackgd[1]}}, poisson, integral, r.Get()) &&
-            bayes.Run())
-        {
-            bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations
-            bayes_ok = true;
-            // MCMC plots: one row per peak with its centroid, FWHM (none when fixed or linked to peak 0) and area
-            std::vector<std::pair<std::string, std::vector<std::string>>> diag;
-            for (auto i = 0U; i < fEnergies.size(); i++)
-                diag.push_back({Form("Peak %u", i),
-                                {fFitFunction->GetParName(4 + i * 6 + 1), fFitFunction->GetParName(4 + i * 6 + 2),
-                                 Form("Area (peak %u)", i)}});
-            bayes.SetDiagnosticsGroups(diag);
-            gbash_color->InfoMessage(Form("Bayesian fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s (%s likelihood)",
-                                          st.steps, st.burn_in, 100. * bayes.GetAcceptanceRate(), watch.RealTime(),
-                                          poisson ? "Poisson" : "chi2"));
-        } else
-            gbash_color->WarningMessage(Form("Bayesian fit failed (%s): minimizer result kept", bayes.GetError().c_str()));
-    }
-
-    // linked FWHM / tails: the parameter of peak 0 is the fitted (or sampled) one, those of the other peaks are fixed
-    // copies. Give the copies its value and its error, so that each peak reports the shared value with its uncertainty
-    // (a fixed parameter has no error of its own)
-    for (auto i = 1U; i < fEnergies.size(); i++)
-        for (int k : {bindFWHM ? 2 : -1, bindLT ? 3 : -1, bindRT ? 4 : -1})
-            if (k >= 0)
-            {
-                fFitFunction->SetParameter(4 + i * 6 + k, fFitFunction->GetParameter(4 + k));
-                fFitFunction->SetParError(4 + i * 6 + k, fFitFunction->GetParError(4 + k));
-            }
-
-    // structured copy of the fit, used by the analysis suites
-    fRecord.range_min = fBackgd[0];
-    fRecord.range_max = fBackgd[1];
-    fRecord.bind_fwhm = bindFWHM;
-    fRecord.bind_lt   = bindLT;
-    fRecord.bind_rt   = bindRT;
-    fRecord.valid     = r->IsValid();
-    fRecord.chi2      = r->Chi2();
-    fRecord.ndf       = r->Ndf();
-    fRecord.pvalue    = r->Prob();
-    fRecord.params.assign(fFitFunction->GetParameters(), fFitFunction->GetParameters() + NPars);
-    fRecord.param_errors.assign(fFitFunction->GetParErrors(), fFitFunction->GetParErrors() + NPars);
-    fRecord.settings = fPlayer->GetFitSettings();
-    if (fWorkspace) fRecord.workspace = fWorkspace->GetName();
-
-    // Extract Background
-    delete fBackFunction;
-    fBackFunction = new TF1(
-        "Background", [this](double* x, double* p) -> double { return this->StepedBackground(x, p); }, fBackgd[0],
-        fBackgd[1], NPars);
-    fBackFunction->SetParameters(fFitFunction->GetParameters());
-    fBackFunction->SetNpx(1000);
-
-    fBackFunction->SetLineColor(kBlue);
-    fBackFunction->Draw("same");
-
-    // Extract Residue
-    delete fResidue;
-    fResidue = new TF1(
-        "Residue", [this](double* x, double* p) -> double { return this->Residue(x, p); }, fBackgd[0], fBackgd[1],
-        NPars);
-    fResidue->SetParameters(fFitFunction->GetParameters());
-    fResidue->SetNpx(1000);
-
-    fResidue->SetLineWidth(1);
-    fResidue->SetLineColor(kBlack);
-    fResidue->Draw("same");
-
-    ostringstream text;
-
-    text << "Fit results :";
-    cout << text.str() << endl;
-    fPlayer->PrintInListBox(text.str(), kPrint);
-    fsavedStream << text.str() << endl;
-    text.str("");
-    text << "Status: ";
-    if (r->IsValid())
-        text << " Successeful" << endl;
-    else
-        text << " Failed" << endl;
-    cout << text.str();
-    fsavedStream << text.str();
-    if (r->IsValid())
-        fPlayer->PrintInListBox(text.str(), kPrint);
-    else
-        fPlayer->PrintInListBox(text.str(), kError);
-    text.str("");
-
-    if (bayes_ok)
-    {
-        text << "Bayesian (posterior mean (sd) [" << setprecision(4) << 100. * bayes.GetSettings().cl << "% interval])";
-        cout << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kPrint);
-        fsavedStream << text.str() << endl;
-        text.str("");
-    }
-    text << "Chi2  = " << r->Chi2();
-    cout << text.str() << endl;
-    fPlayer->PrintInListBox(text.str(), kInfo);
-    fsavedStream << text.str() << endl;
-    text.str("");
-    text << "Ndf   = " << r->Ndf();
-    cout << text.str() << endl;
-    fPlayer->PrintInListBox(text.str(), kInfo);
-    fsavedStream << text.str() << endl;
-    text.str("");
-    text << "P val = " << r->Prob();
-    cout << text.str() << endl;
-    fPlayer->PrintInListBox(text.str(), kInfo);
-    fsavedStream << text.str() << endl;
-    text.str("");
-
-    fListOfPeaks->Clear();
-
-    for (auto i = 0U; i < fEnergies.size(); i++)
-    {
-        text << "Peak " << i << ":";
-        cout << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kPrint);
-        fsavedStream << text.str() << endl;
-        text.str("");
-
-        TF1* peak = new TF1(
-            Form("Peak%d", i), [this](double* x, double* p) -> double { return this->PeakFunction(x, p); }, fBackgd[0],
-            fBackgd[1], NPars);
-        peak->SetParameters(fFitFunction->GetParameters());
-        peak->SetParErrors(fFitFunction->GetParErrors());
-        peak->SetParameter(1, 1); // with backgroud
-        peak->SetParameter(0, i);
-        peak->SetNpx(1000);
-
-        peak->SetLineColor(kGreen);
-        peak->SetLineStyle(kDashed);
-        peak->Draw("same");
-
-        fListOfPeaks->Add(peak);
-
-        // old way to calculate the area error -> Integral from TF1 and ∆N=2*sqrt(N)
-        // Double_t Area     =
-        // (peak->Integral(fBackgd[0],fBackgd[1],1e-6)-fBackFunction->Integral(fBackgd[0],fBackgd[1],1e-6))/fHistogram->GetBinWidth(1);
-        // Double_t AreaErr  = 2*sqrt(Area);
-
-        Double_t Mean    = peak->GetParameter(4 + i * 6 + 1);
-        Double_t MeanErr = peak->GetParError(4 + i * 6 + 1);
-        Double_t FWHM    = peak->GetParameter(4 + i * 6 + 2);
-        Double_t FWHMErr = peak->GetParError(4 + i * 6 + 2);
-        //        Double_t LeftT    = TMath::Abs(peak->GetParameter(4+i*6+3));
-        //        Double_t LeftTErr = peak->GetParError(4+i*6+3);
-        //        Double_t Right    = peak->GetParameter(4+i*6+4);
-        //        Double_t RightErr = peak->GetParError(4+i*6+4);
-
-        // calculation of the integrat and its uncertainty from the analytical analysis of the function (inspired from
-        // Dino method in RecalEnergy code)
-        const double sqrt2pi   = sqrt(8. * atan(1.));
-        double       area_tail = 0;
-        if (fPlayer->fUseLT->GetState() == kButtonDown)
-        {
-            double L = TMath::Abs(peak->GetParameter(4 + i * 6 + 3));
-            double a = exp(-0.5 * L * L) / L;
-            double b = sqrt2pi / 2 * std::erf(L / sqrt(2.));
-            area_tail += a + b;
-        } else
-        {
-            area_tail += sqrt2pi / 2;
-        }
-        if (fPlayer->fUseRT->GetState() == kButtonDown)
-        {
-            double R = TMath::Abs(peak->GetParameter(4 + i * 6 + 4));
-            double a = exp(-0.5 * R * R) / R;
-            double b = sqrt2pi / 2 * std::erf(R / sqrt(2.));
-            area_tail += a + b;
-        } else
-        {
-            area_tail += sqrt2pi / 2;
-        }
-        double area_gauss = peak->GetParameter(4 + i * 6 + 0) * peak->GetParameter(4 + i * 6 + 2) * 1. /
-                            sqrt(8. * log(2.)) / fHistogram->GetBinWidth(1);
-        double Area_calc  = area_tail * area_gauss;
-
-        double Area_peak_calcErr =
-            area_gauss * sqrt(pow(peak->GetParError(4 + i * 6 + 0) / peak->GetParameter(4 + i * 6 + 0), 2.) +
-                              pow(peak->GetParError(4 + i * 6 + 2) / peak->GetParameter(4 + i * 6 + 2), 2.));
-
-        Area_peak_calcErr *=
-            Area_calc /
-            area_gauss; // error with tail only rescaled to the proportion of the peak area relatively to the gaus area
-
-        // Bayesian: posterior of the area itself (all parameter correlations included), and of the centroid
-        CXPosteriorSummary area_post, mean_post;
-        if (bayes_ok)
-        {
-            const bool   useLT = fPlayer->fUseLT->GetState() == kButtonDown;
-            const bool   useRT = fPlayer->fUseRT->GetState() == kButtonDown;
-            const double width = fHistogram->GetBinWidth(1);
-            // linked FWHM / tails: the fixed parameters of the other peaks follow the first one
-            const int iF = 4 + (bindFWHM ? 0 : i) * 6 + 2, iL = 4 + (bindLT ? 0 : i) * 6 + 3, iR = 4 + (bindRT ? 0 : i) * 6 + 4;
-            const int iA = 4 + i * 6 + 0;
-            auto      tail = [sqrt2pi](double t) {
-                double T = TMath::Abs(t);
-                return exp(-0.5 * T * T) / T + sqrt2pi / 2 * std::erf(T / sqrt(2.));
-            };
-            area_post = bayes.AddDerivedQuantity(Form("Area (peak %d)", i), [=](const double* p) {
-                double tails = (useLT ? tail(p[iL]) : sqrt2pi / 2) + (useRT ? tail(p[iR]) : sqrt2pi / 2);
-                return tails * p[iA] * p[iF] / sqrt(8. * log(2.)) / width;
-            });
-            mean_post = bayes.GetSummary(4 + i * 6 + 1);
-            if (area_post.valid)
-            {
-                Area_calc         = area_post.mean;
-                Area_peak_calcErr = area_post.sd;
-            }
-        }
-
-        Double_t Area_eff     = 0.;
-        Double_t Area_eff_err = 0.;
-        if (fWorkspace && fWorkspace->fEfficiencyFunction)
-        {
-            double eff   = fWorkspace->fEfficiencyFunction->Eval(Mean);
-            Area_eff     = Area_calc / eff;
-            double error = 0.;
-            if (fWorkspace->fEfficiencyErrors)
-                error = fWorkspace->fEfficiencyErrors->GetBinError(fWorkspace->fEfficiencyErrors->FindBin(Mean));
-            Area_eff_err = Area_eff * sqrt(Area_peak_calcErr * Area_peak_calcErr / (Area_calc * Area_calc) +
-                                           error * error / (eff * eff));
-        }
-
-        peak->SetParameter(1, 0); // without backgroud
-        Double_t Max    = peak->GetParameter(4 + i * 6 + 0);
-        Double_t MaxErr = peak->GetParError(4 + i * 6 + 0);
-
-        Double_t FWHM_L     = peak->GetX(Max / 2, fBackgd[0], Mean, 1e-6);
-        Double_t FWHM_L_err = peak->GetX((Max - MaxErr) / 2, fBackgd[0], Mean, 1e-6);
-
-        Double_t F01_L = Mean - peak->GetX(Max / 10., fBackgd[0], Mean, 1e-6);
-        Double_t F01_R = peak->GetX(Max / 10., Mean, fBackgd[1], 1e-6) - Mean;
-
-        Double_t FWHM_R     = peak->GetX(Max / 2, Mean, fBackgd[1], 1e-6);
-        Double_t FWHM_R_err = peak->GetX((Max - MaxErr) / 2, Mean, fBackgd[1], 1e-6);
-
-        Double_t LeftTailParam  = F01_L / (FWHM * 0.5);
-        Double_t RightTailParam = F01_R / (FWHM * 0.5);
-
-        Double_t FWHM_Real     = FWHM_R - FWHM_L;
-        Double_t FWHM_Real_err = (FWHM_R_err - FWHM_L_err) - FWHM_Real;
-        peak->SetParameter(1, 1); // with backgroud
-
-        text << left << setw(11) << "Mean" << ": " << setprecision(7) << setw(10) << Mean << " (" << setprecision(7)
-             << setw(10) << MeanErr << ")";
-        if (mean_post.valid) text << " [" << setprecision(7) << mean_post.lo << ", " << mean_post.hi << "]";
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "Amplitude" << ": " << setprecision(7) << setw(10) << Max << " (" << setprecision(7)
-             << setw(10) << MaxErr << ")";
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "FWHM (gaus)" << ": " << setprecision(7) << setw(10) << FWHM << " ("
-             << setprecision(7) << setw(10) << FWHMErr << ")";
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "FWHM (real)" << ": " << setprecision(7) << setw(10) << FWHM_Real << " ("
-             << setprecision(7) << setw(10) << FWHM_Real_err << ")";
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "L Tail" << ": " << setprecision(7) << setw(10) << LeftTailParam;
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "R Tail" << ": " << setprecision(7) << setw(10) << RightTailParam;
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        text << left << setw(11) << "Area" << ": " << setprecision(7) << setw(10) << Area_calc << " ("
-             << setprecision(7) << setw(10) << Area_peak_calcErr << ")";
-        if (area_post.valid) text << " [" << setprecision(7) << area_post.lo << ", " << area_post.hi << "]";
-        cout << text.str() << endl;
-        fsavedStream << text.str() << endl;
-        fPlayer->PrintInListBox(text.str(), kInfo);
-        text.str("");
-
-        CXPeakResult res;
-        res.seed          = fEnergies[i];
-        res.mean_fixed    = fFixedMean.at(i);
-        res.centroid      = Mean;
-        res.centroid_err  = MeanErr;
-        res.amplitude     = Max;
-        res.amplitude_err = MaxErr;
-        res.fwhm          = FWHM;
-        res.fwhm_err      = FWHMErr;
-        res.fwhm_real     = FWHM_Real;
-        res.fwhm_real_err = FWHM_Real_err;
-        res.left_tail     = LeftTailParam;
-        res.right_tail    = RightTailParam;
-        res.area          = Area_calc;
-        res.area_err      = Area_peak_calcErr;
-        res.area_eff      = Area_eff;
-        res.area_eff_err  = Area_eff_err;
-        if (mean_post.valid)
-        {
-            res.centroid_lo = mean_post.lo;
-            res.centroid_hi = mean_post.hi;
-        }
-        if (area_post.valid)
-        {
-            res.area_lo = area_post.lo;
-            res.area_hi = area_post.hi;
-        }
-        fRecord.peaks.push_back(res);
-
-        if (Area_eff > 0.)
-        {
-            text << left << setw(11) << Form("%s area", fWorkspace->GetName()) << ": " << setprecision(7) << setw(10)
-                 << Area_eff << " (" << setprecision(7) << setw(10) << Area_eff_err << ")";
+            text << "Peak " << i << ":";
             cout << text.str() << endl;
             fsavedStream << text.str() << endl;
-            fPlayer->PrintInListBox(text.str(), kInfo);
             text.str("");
+
+            TF1* peak = new TF1(
+                Form("Peak%d", i), [this](double* x, double* p) -> double { return this->PeakFunction(x, p); }, fBackgd[0],
+                fBackgd[1], NPars);
+            peak->SetParameters(fFitFunction->GetParameters());
+            peak->SetParErrors(fFitFunction->GetParErrors());
+            peak->SetParameter(1, 1); // with backgroud
+            peak->SetParameter(0, i);
+            peak->SetNpx(1000);
+
+            peak->SetLineColor(kGreen);
+            peak->SetLineStyle(kDashed);
+            peak->Draw("same");
+
+            fListOfPeaks->Add(peak);
+
+            // old way to calculate the area error -> Integral from TF1 and ∆N=2*sqrt(N)
+            // Double_t Area     =
+            // (peak->Integral(fBackgd[0],fBackgd[1],1e-6)-fBackFunction->Integral(fBackgd[0],fBackgd[1],1e-6))/fHistogram->GetBinWidth(1);
+            // Double_t AreaErr  = 2*sqrt(Area);
+
+            Double_t Mean    = peak->GetParameter(4 + i * 6 + 1);
+            Double_t MeanErr = peak->GetParError(4 + i * 6 + 1);
+            Double_t FWHM    = peak->GetParameter(4 + i * 6 + 2);
+            Double_t FWHMErr = peak->GetParError(4 + i * 6 + 2);
+            //        Double_t LeftT    = TMath::Abs(peak->GetParameter(4+i*6+3));
+            //        Double_t LeftTErr = peak->GetParError(4+i*6+3);
+            //        Double_t Right    = peak->GetParameter(4+i*6+4);
+            //        Double_t RightErr = peak->GetParError(4+i*6+4);
+
+            // calculation of the integrat and its uncertainty from the analytical analysis of the function (inspired from
+            // Dino method in RecalEnergy code)
+            const double sqrt2pi   = sqrt(8. * atan(1.));
+            double       area_tail = 0;
+            if (job->use_lt)
+            {
+                double L = TMath::Abs(peak->GetParameter(4 + i * 6 + 3));
+                double a = exp(-0.5 * L * L) / L;
+                double b = sqrt2pi / 2 * std::erf(L / sqrt(2.));
+                area_tail += a + b;
+            } else
+            {
+                area_tail += sqrt2pi / 2;
+            }
+            if (job->use_rt)
+            {
+                double R = TMath::Abs(peak->GetParameter(4 + i * 6 + 4));
+                double a = exp(-0.5 * R * R) / R;
+                double b = sqrt2pi / 2 * std::erf(R / sqrt(2.));
+                area_tail += a + b;
+            } else
+            {
+                area_tail += sqrt2pi / 2;
+            }
+            double area_gauss = peak->GetParameter(4 + i * 6 + 0) * peak->GetParameter(4 + i * 6 + 2) * 1. /
+                                sqrt(8. * log(2.)) / fHistogram->GetBinWidth(1);
+            double Area_calc  = area_tail * area_gauss;
+
+            double Area_peak_calcErr =
+                area_gauss * sqrt(pow(peak->GetParError(4 + i * 6 + 0) / peak->GetParameter(4 + i * 6 + 0), 2.) +
+                                  pow(peak->GetParError(4 + i * 6 + 2) / peak->GetParameter(4 + i * 6 + 2), 2.));
+
+            Area_peak_calcErr *=
+                Area_calc /
+                area_gauss; // error with tail only rescaled to the proportion of the peak area relatively to the gaus area
+
+            // Bayesian: posterior of the area itself (all parameter correlations included), and of the centroid
+            CXPosteriorSummary area_post, mean_post;
+            if (bayes_ok)
+            {
+                const bool   useLT = job->use_lt;
+                const bool   useRT = job->use_rt;
+                const double width = fHistogram->GetBinWidth(1);
+                // linked FWHM / tails: the fixed parameters of the other peaks follow the first one
+                const int iF = 4 + (bindFWHM ? 0 : i) * 6 + 2, iL = 4 + (bindLT ? 0 : i) * 6 + 3, iR = 4 + (bindRT ? 0 : i) * 6 + 4;
+                const int iA = 4 + i * 6 + 0;
+                auto      tail = [sqrt2pi](double t) {
+                    double T = TMath::Abs(t);
+                    return exp(-0.5 * T * T) / T + sqrt2pi / 2 * std::erf(T / sqrt(2.));
+                };
+                area_post = bayes.AddDerivedQuantity(Form("Area (peak %d)", i), [=](const double* p) {
+                    double tails = (useLT ? tail(p[iL]) : sqrt2pi / 2) + (useRT ? tail(p[iR]) : sqrt2pi / 2);
+                    return tails * p[iA] * p[iF] / sqrt(8. * log(2.)) / width;
+                });
+                mean_post = bayes.GetSummary(4 + i * 6 + 1);
+                if (area_post.valid)
+                {
+                    Area_calc         = area_post.mean;
+                    Area_peak_calcErr = area_post.sd;
+                }
+            }
+
+            Double_t Area_eff     = 0.;
+            Double_t Area_eff_err = 0.;
+            if (fWorkspace && fWorkspace->fEfficiencyFunction)
+            {
+                double eff   = fWorkspace->fEfficiencyFunction->Eval(Mean);
+                Area_eff     = Area_calc / eff;
+                double error = 0.;
+                if (fWorkspace->fEfficiencyErrors)
+                    error = fWorkspace->fEfficiencyErrors->GetBinError(fWorkspace->fEfficiencyErrors->FindBin(Mean));
+                Area_eff_err = Area_eff * sqrt(Area_peak_calcErr * Area_peak_calcErr / (Area_calc * Area_calc) +
+                                               error * error / (eff * eff));
+            }
+
+            peak->SetParameter(1, 0); // without backgroud
+            Double_t Max    = peak->GetParameter(4 + i * 6 + 0);
+            Double_t MaxErr = peak->GetParError(4 + i * 6 + 0);
+
+            Double_t FWHM_L     = peak->GetX(Max / 2, fBackgd[0], Mean, 1e-6);
+            Double_t FWHM_L_err = peak->GetX((Max - MaxErr) / 2, fBackgd[0], Mean, 1e-6);
+
+            Double_t F01_L = Mean - peak->GetX(Max / 10., fBackgd[0], Mean, 1e-6);
+            Double_t F01_R = peak->GetX(Max / 10., Mean, fBackgd[1], 1e-6) - Mean;
+
+            Double_t FWHM_R     = peak->GetX(Max / 2, Mean, fBackgd[1], 1e-6);
+            Double_t FWHM_R_err = peak->GetX((Max - MaxErr) / 2, Mean, fBackgd[1], 1e-6);
+
+            Double_t LeftTailParam  = F01_L / (FWHM * 0.5);
+            Double_t RightTailParam = F01_R / (FWHM * 0.5);
+
+            Double_t FWHM_Real     = FWHM_R - FWHM_L;
+            Double_t FWHM_Real_err = (FWHM_R_err - FWHM_L_err) - FWHM_Real;
+            peak->SetParameter(1, 1); // with backgroud
+
+            text << left << setw(11) << "Mean" << ": " << setprecision(7) << setw(10) << Mean << " (" << setprecision(7)
+                 << setw(10) << MeanErr << ")";
+            if (mean_post.valid) text << " [" << setprecision(7) << mean_post.lo << ", " << mean_post.hi << "]";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "Amplitude" << ": " << setprecision(7) << setw(10) << Max << " (" << setprecision(7)
+                 << setw(10) << MaxErr << ")";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "FWHM (gaus)" << ": " << setprecision(7) << setw(10) << FWHM << " ("
+                 << setprecision(7) << setw(10) << FWHMErr << ")";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "FWHM (real)" << ": " << setprecision(7) << setw(10) << FWHM_Real << " ("
+                 << setprecision(7) << setw(10) << FWHM_Real_err << ")";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "L Tail" << ": " << setprecision(7) << setw(10) << LeftTailParam;
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "R Tail" << ": " << setprecision(7) << setw(10) << RightTailParam;
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            text << left << setw(11) << "Area" << ": " << setprecision(7) << setw(10) << Area_calc << " ("
+                 << setprecision(7) << setw(10) << Area_peak_calcErr << ")";
+            if (area_post.valid) text << " [" << setprecision(7) << area_post.lo << ", " << area_post.hi << "]";
+            cout << text.str() << endl;
+            fsavedStream << text.str() << endl;
+            text.str("");
+
+            CXPeakResult res;
+            res.seed          = fEnergies[i];
+            res.mean_fixed    = fFixedMean.at(i);
+            res.centroid      = Mean;
+            res.centroid_err  = MeanErr;
+            res.amplitude     = Max;
+            res.amplitude_err = MaxErr;
+            res.fwhm          = FWHM;
+            res.fwhm_err      = FWHMErr;
+            res.fwhm_real     = FWHM_Real;
+            res.fwhm_real_err = FWHM_Real_err;
+            res.left_tail     = LeftTailParam;
+            res.right_tail    = RightTailParam;
+            res.area          = Area_calc;
+            res.area_err      = Area_peak_calcErr;
+            res.area_eff      = Area_eff;
+            res.area_eff_err  = Area_eff_err;
+            if (mean_post.valid)
+            {
+                res.centroid_lo = mean_post.lo;
+                res.centroid_hi = mean_post.hi;
+            }
+            if (area_post.valid)
+            {
+                res.area_lo = area_post.lo;
+                res.area_hi = area_post.hi;
+            }
+            fRecord.peaks.push_back(res);
+
+            if (Area_eff > 0.)
+            {
+                text << left << setw(11) << Form("%s area", fWorkspace->GetName()) << ": " << setprecision(7) << setw(10)
+                     << Area_eff << " (" << setprecision(7) << setw(10) << Area_eff_err << ")";
+                cout << text.str() << endl;
+                fsavedStream << text.str() << endl;
+                text.str("");
+            }
         }
-    }
 
-    fsavedStream << endl;
+        fsavedStream << endl;
 
-    fHasResult = true;
-    fPlayer->SetLastBayesianFit(bayes_ok ? bayes_ptr : nullptr,
-                                Form("%s, peak fit [%g, %g]", fHistogram->GetName(), fBackgd[0], fBackgd[1]));
+        fHasResult = true;
+        fPlayer->SetLastBayesianFit(bayes_ok ? bayes_ptr : nullptr,
+                                    Form("%s, peak fit [%g, %g]", fHistogram->GetName(), fBackgd[0], fBackgd[1]));
 
-    // band of the fit function: posterior curves (Bayesian), or covariance propagation (minimizer)
-    delete fBand;
-    fBand = nullptr;
-    if (fPlayer->ShowBand())
-    {
-        CXBand band = bayes_ok ? bayes.GetBand(fFitFunction, fBackgd[0], fBackgd[1], 300, 500)
-                               : CXBayesianFitter::GetBand(*r, fFitFunction, fBackgd[0], fBackgd[1], 300, fPlayer->GetBandCL());
-        fBand = CXBayesianFitter::MakeBandGraph(band, "FitBand");
-        if (fBand)
+        // band of the fit function: posterior curves (Bayesian), or covariance propagation (minimizer)
+        delete fBand;
+        fBand = nullptr;
+        if (job->show_band)
         {
-            fBand->SetFillColor(kRed);
-            fBand->SetFillStyle(3001); // stipple: works without transparency (X11) and keeps the data visible
-            fBand->SetLineColor(kRed);
-            fBand->SetBit(kCannotPick);
-            fBand->Draw("F");
+            CXBand band = bayes_ok ? bayes.GetBand(fFitFunction, fBackgd[0], fBackgd[1], 300, 500)
+                                   : CXBayesianFitter::GetBand(*r, fFitFunction, fBackgd[0], fBackgd[1], 300, job->cl);
+            fBand = CXBayesianFitter::MakeBandGraph(band, "FitBand");
+            if (fBand)
+            {
+                fBand->SetFillColor(kRed);
+                fBand->SetFillStyle(3001); // stipple: works without transparency (X11) and keeps the data visible
+                fBand->SetLineColor(kRed);
+                fBand->SetBit(kCannotPick);
+                fBand->Draw("F");
+            }
         }
+
+        fFitFunction->Draw("same");
+
+        fPlayer->GetMainWindow()->RefreshPads();
+        apply_pending_update();
+    };
+
+    if (async)
+    {
+        gbash_color->InfoMessage("Fitting in the background: Stop to abort");
+        fPlayer->QueueFitJob(this, work, finish);
+    } else
+    {
+        std::atomic<bool> no_stop{false};
+        work(no_stop);
+        finish(false);
     }
-
-    fFitFunction->Draw("same");
-
-    fPlayer->GetMainWindow()->RefreshPads();
 }
 
 Double_t CXFit::DoubleTailedStepedGaussian(Double_t* xx, Double_t* pp)
 {
+    // Stop pressed: a flat model ends the minimization at once
+    if (fStopFlag && fStopFlag->load(std::memory_order_relaxed)) return 0.;
     Double_t x = xx[0];
 
     int NSubPeaks = (int)pp[0]; // Number of subpeaks in the peak range
@@ -879,11 +965,11 @@ Double_t CXFit::DoubleTailedStepedGaussian(Double_t* xx, Double_t* pp)
         Double_t Lambda = pp[4 + i * Npar + 3];
         Double_t Rho    = pp[4 + i * Npar + 4];
         Double_t S      = pp[4 + i * Npar + 5];
-        if (fBindFWHM || (fPlayer && fPlayer->fLinkFWHM && fPlayer->fLinkFWHM->GetState() == kButtonDown))
+        if (fUseBindFWHM)
             Sigma = pp[4 + 0 * Npar + 2] * 1. / sqrt(8. * log(2.));
-        if (fBindLT || (fPlayer && fPlayer->fLinkLT && fPlayer->fLinkLT->GetState() == kButtonDown))
+        if (fUseBindLT)
             Lambda = pp[4 + 0 * Npar + 3];
-        if (fBindRT || (fPlayer && fPlayer->fLinkRT && fPlayer->fLinkRT->GetState() == kButtonDown))
+        if (fUseBindRT)
             Rho = pp[4 + 0 * Npar + 4];
 
         Double_t U        = (x - Mean) / Sigma;
