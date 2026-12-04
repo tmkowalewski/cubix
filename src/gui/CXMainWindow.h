@@ -334,6 +334,9 @@ public:
     static void SetHistSource(TH1 *hist, const TString &file, const TString &object_path);
     /// Records in hist that it was read from the directory dir (TH1::AddDirectory is off in cubix: call it when reading)
     static void SetHistSource(TH1 *hist, TDirectory *dir);
+    /// y-axis title of a 1D histogram from its bin width: "Counts/2 keV" (unit from the x title, "Energy (keV)").
+    /// Applied to an empty title or one starting with Counts / Entries / Events; other titles are left alone.
+    static void UpdateBinWidthTitle(TH1 *hist);
     /// File and path in the file a histogram was read from (false if unknown)
     static Bool_t GetHistSource(TH1 *hist, TString &file, TString &object_path);
 

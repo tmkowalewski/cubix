@@ -31,3 +31,7 @@ The last analysis suite is also reopened (see [AnalysisSuite.md §2](AnalysisSui
 It has the same entries as a right-click on the histogram. These are cubix's entries (*Show Background*, *Find Peaks*, *Find Peaks…*, *Fit Peaks*, *Scale*, *Rebin*, *Normalize*…) and ROOT's (*SetMaximum*, *Smooth*, *SaveAs*…). Entries with arguments open the same dialog.
 
 When the pad is empty, the menu says so.
+
+## Bin width in the y-axis title
+
+When a 1D histogram is drawn, its y-axis title shows the bin width, for example `Counts/2 keV`. The title is recomputed after **Rebin** and after **Apply calibration**, since both change the bin width.

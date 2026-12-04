@@ -64,6 +64,8 @@
 #include "TMethodArg.h"
 #include "TFile.h"
 #include <fstream>
+#include "TPRegexp.h"
+#include "TObjString.h"
 #include <iomanip>
 #include <algorithm>
 #include <cmath>
@@ -1624,6 +1626,7 @@ void CXMainWindow::Rebin1D(Int_t RebinX, TObject *c)
     TH1 *hist = dynamic_cast<TH1 *>(c);
     TString DrawOpt = hist->GetDrawOption();
     hist->Rebin(RebinX);
+    UpdateBinWidthTitle(hist);
     hist->Draw(DrawOpt);
     RefreshPads();
 }
@@ -1731,6 +1734,7 @@ void CXMainWindow::HistCalib(TObject *c)
         return;
     }
     fHist1DCalib->ApplyCalibration(hist, func);
+    UpdateBinWidthTitle(hist); // the calibration changes the bin width
 
     RefreshPads();
 }
@@ -1973,6 +1977,7 @@ void CXMainWindow::DoDraw(TObject *obj, TString DrawOpt)
             SetHistSource(hist, hist->GetDirectory());
         hist->SetDirectory(nullptr);
         hist->SetStats(true);
+        UpdateBinWidthTitle(hist);
 
         if (DrawOpt.Contains("norm"))
         {
@@ -2676,4 +2681,43 @@ void CXMainWindow::HandleHistActions(Int_t id)
     }
     if (GetSelectedPad())
         RefreshPads();
+}
+
+void CXMainWindow::UpdateBinWidthTitle(TH1 *hist)
+{
+    if (hist == nullptr || hist->GetDimension() != 1 || strcmp(hist->GetName(), "hframe") == 0)
+        return;
+    TString ytitle = hist->GetYaxis()->GetTitle();
+    TString base   = "Counts";
+    if (!ytitle.Strip(TString::kBoth).IsNull())
+    {
+        // only titles that count something: keep the word, replace what follows (an older bin width)
+        TPRegexp word("^\\s*(counts|entries|events)");
+        TObjArray *m = word.MatchS(ytitle, "i");
+        Bool_t ok = m->GetEntriesFast() > 1;
+        if (ok)
+            base = static_cast<TObjString *>(m->At(1))->GetString();
+        delete m;
+        if (!ok)
+            return;
+    }
+
+    TAxis *ax = hist->GetXaxis();
+    TString width;
+    if (ax->GetXbins()->GetSize() > 0)
+        width = "bin"; // variable bins
+    else
+    {
+        // unit of the x axis: "Energy (keV)" or "Energy [keV]"
+        TString unit;
+        TPRegexp unit_re("[(\\[]\\s*([^()\\[\\]]+?)\\s*[)\\]]\\s*$");
+        TObjArray *m = unit_re.MatchS(ax->GetTitle());
+        if (m->GetEntriesFast() > 1)
+            unit = static_cast<TObjString *>(m->At(1))->GetString();
+        delete m;
+        width = Form("%.4g", ax->GetBinWidth(1));
+        if (!unit.IsNull())
+            width += " " + unit;
+    }
+    hist->GetYaxis()->SetTitle(base + "/" + width);
 }
