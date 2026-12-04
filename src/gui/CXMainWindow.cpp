@@ -58,6 +58,11 @@
 #include "TRootBrowser.h"
 #include "TPaletteAxis.h"
 #include "TEnv.h"
+#include "TContextMenu.h"
+#include "TToggle.h"
+#include "TMethod.h"
+#include "TMethodArg.h"
+#include <algorithm>
 #include "TFile.h"
 #include "TNamed.h"
 
@@ -97,6 +102,23 @@ ULong_t CXblue;
 ULong_t CXblack;
 ULong_t CXgreen;
 ULong_t CXorange;
+
+namespace
+{
+//! Popup menu refilled by the main window each time it opens (Histogram Actions)
+class CXHistActionsPopup : public TGPopupMenu
+{
+    CXMainWindow *fOwner;
+
+  public:
+    CXHistActionsPopup(CXMainWindow *owner) : TGPopupMenu(gClient->GetRoot()), fOwner(owner) {}
+    void PlaceMenu(Int_t x, Int_t y, Bool_t stick_mode, Bool_t grab_pointer) override
+    {
+        fOwner->FillHistActionsMenu();
+        TGPopupMenu::PlaceMenu(x, y, stick_mode, grab_pointer);
+    }
+};
+} // namespace
 
 CXMainWindow::CXMainWindow(const TGWindow *p, UInt_t w, UInt_t h) : TGMainFrame(p, w, h)
 {
@@ -222,12 +244,21 @@ void CXMainWindow::Init()
 
     fMenuOptions->Connect("Activated(Int_t)", "CXMainWindow", this, "HandleMenu(Int_t)");
 
+    //---------------- Menu Histogram Actions --------------------
+    // the right-click menu of the histogram shown in the selected pad, rebuilt each time it opens
+
+    fMenuHistActions = new CXHistActionsPopup(this);
+    fMenuHistActions->Connect("Activated(Int_t)", "CXMainWindow", this, "HandleHistActions(Int_t)");
+    fHistActionsToggles = new TList;
+    fHistActionsToggles->SetOwner();
+
     fMenuBar = new TGMenuBar(this, 1, 1, kHorizontalFrame);
     this->AddFrame(fMenuBar, new TGLayoutHints(kLHintsExpandX));
     fMenuBar->AddPopup("File", fMenuFile, new TGLayoutHints(kLHintsTop | kLHintsLeft, 0, 4, 0, 0));
     fMenuBar->AddPopup("View", fMenuView, new TGLayoutHints(kLHintsTop | kLHintsLeft, 0, 4, 0, 0));
     fMenuBar->AddPopup("Tools", fMenuTools, new TGLayoutHints(kLHintsTop | kLHintsLeft, 0, 4, 0, 0));
     fMenuBar->AddPopup("Options", fMenuOptions, new TGLayoutHints(kLHintsTop | kLHintsLeft, 0, 4, 0, 0));
+    fMenuBar->AddPopup("Histogram Actions", fMenuHistActions, new TGLayoutHints(kLHintsTop | kLHintsLeft, 0, 4, 0, 0));
 
     auto *fline = new TGHorizontal3DLine(this);
     AddFrame(fline, new TGLayoutHints(kLHintsExpandX));
@@ -2152,3 +2183,149 @@ void CXMainWindow::wait()
 }
 
 ClassImp(CXMainWindow)
+
+//==================================================================================================
+// Histogram Actions menu
+//==================================================================================================
+
+namespace
+{
+enum EHistActionKind
+{
+    kHAMethod,
+    kHAToggle,
+    kHAClassItem
+};
+const Int_t kHistActionsFirstId = 1000;
+} // namespace
+
+void CXMainWindow::FillHistActionsMenu()
+{
+    auto *menu = fMenuHistActions;
+    while (menu->GetListOfEntries()->GetSize() > 0)
+        menu->DeleteEntry(static_cast<TGMenuEntry *>(menu->GetListOfEntries()->First()));
+    fHistActionsItems.clear();
+    fHistActionsToggles->Delete();
+
+    if (GetSelectedPad() == nullptr && fCanvas)
+        fSelectedPad = fCanvas->cd(); // as GetHisto(): the current canvas when no pad was clicked
+    TVirtualPad *pad = GetSelectedPad();
+    TH1 *h           = pad ? GetHisto(pad) : nullptr;
+    fHistActionsHist = h;
+    fHistActionsPad  = pad;
+    if (h == nullptr)
+    {
+        menu->AddLabel("No histogram in the selected pad");
+        return;
+    }
+    menu->AddLabel(Form("%s::%s", h->ClassName(), h->GetName()));
+    menu->AddSeparator();
+
+    auto add = [&](const char *label, int kind, TObject *item) {
+        Int_t id = kHistActionsFirstId + (Int_t)fHistActionsItems.size();
+        fHistActionsItems.emplace_back(kind, item);
+        menu->AddEntry(label, id);
+        return id;
+    };
+
+    // same entries as the right-click menu (TRootContextMenu): the class menu list, with the *MENU* methods in
+    // place of the standard list
+    TClass *cl = h->IsA();
+    for (TObject *o : *cl->GetMenuList())
+    {
+        auto *mi = static_cast<TClassMenuItem *>(o);
+        switch (mi->GetType())
+        {
+        case TClassMenuItem::kPopupSeparator:
+            menu->AddSeparator();
+            break;
+        case TClassMenuItem::kPopupUserFunction:
+        {
+            TString label = mi->GetTitle();
+            if (mi->GetCalledObject() == nullptr && !mi->IsCallSelf())
+                break;
+            add(label, kHAClassItem, mi);
+            break;
+        }
+        case TClassMenuItem::kPopupStandardList:
+        {
+            TList methods;
+            cl->GetMenuItems(&methods);
+            std::vector<TMethod *> sorted;
+            for (TObject *m : methods)
+                sorted.push_back(static_cast<TMethod *>(m));
+            std::sort(sorted.begin(), sorted.end(), [](TMethod *a, TMethod *b) { return strcmp(a->GetName(), b->GetName()) < 0; });
+            for (TMethod *m : sorted)
+            {
+                if (m->IsMenuItem() == kMenuToggle)
+                {
+                    auto *t = new TToggle;
+                    t->SetToggledObject(h, m);
+                    t->SetOnValue(1);
+                    fHistActionsToggles->Add(t);
+                    Int_t id = add(m->GetName(), kHAToggle, t);
+                    if (t->GetState())
+                        menu->CheckEntry(id);
+                }
+                else
+                {
+                    TString label = m->GetName();
+                    if (m->GetListOfMethodArgs()->GetSize() > 0)
+                        label += "...";
+                    add(label, kHAMethod, m);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+void CXMainWindow::HandleHistActions(Int_t id)
+{
+    size_t i = (size_t)(id - kHistActionsFirstId);
+    if (id < kHistActionsFirstId || i >= fHistActionsItems.size())
+        return;
+    TH1 *h           = fHistActionsHist;
+    TVirtualPad *pad = fHistActionsPad;
+    if (GetSelectedPad() == nullptr && fCanvas)
+        fSelectedPad = fCanvas->cd();
+    if (h == nullptr || !IsDrawn(h) || pad == nullptr || GetSelectedPad() != pad)
+    {
+        gbash_color->WarningMessage("The histogram of the selected pad changed: open the menu again");
+        return;
+    }
+    if (fHistActionsCM == nullptr)
+        fHistActionsCM = new TContextMenu("cx_hist_actions", "Histogram Actions");
+    TContextMenu *cm = fHistActionsCM;
+    cm->SetObject(h);
+    cm->SetCalledObject(h);
+    cm->SetCanvas(pad->GetCanvas());
+    cm->SetPad(pad);
+    cm->SetBrowser(nullptr);
+    pad->cd();
+
+    auto &item = fHistActionsItems[i];
+    switch (item.first)
+    {
+    case kHAMethod:
+        cm->Action(h, static_cast<TMethod *>(item.second));
+        break;
+    case kHAToggle:
+        cm->Action(h, static_cast<TToggle *>(item.second));
+        break;
+    case kHAClassItem:
+    {
+        auto *mi = static_cast<TClassMenuItem *>(item.second);
+        // as TRootContextMenu: a user function is called on the item's object (e.g. the main window)
+        cm->SetCalledObject(mi->IsCallSelf() ? h : mi->GetCalledObject());
+        cm->SetSelectedMenuItem(mi);
+        cm->Action(mi);
+        break;
+    }
+    }
+    if (GetSelectedPad())
+        RefreshPads();
+}

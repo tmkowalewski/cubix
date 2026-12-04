@@ -35,6 +35,7 @@
 #define CXMainWindow_H
 
 #include <set>
+#include <vector>
 
 #include "TGFrame.h"
 #include <atomic>
@@ -54,6 +55,7 @@ class TVirtualPadEditor;
 class CXBgdUtility;
 class CXGuiToolbar;
 class TGPopupMenu;
+class TContextMenu;
 class TGraphErrors;
 class TDirectory;
 class CXFileList;
@@ -114,6 +116,14 @@ protected:
     TGPopupMenu *fMenuView = nullptr;
     TGPopupMenu *fMenuTools = nullptr;
     TGPopupMenu *fMenuOptions = nullptr;
+    TGPopupMenu *fMenuHistActions = nullptr;
+
+    // Histogram Actions menu: the context menu of the histogram of the selected pad
+    TContextMenu *fHistActionsCM = nullptr;          //!
+    TH1 *fHistActionsHist = nullptr;                 //! histogram the menu was built for
+    TVirtualPad *fHistActionsPad = nullptr;          //! ... and its pad
+    std::vector<std::pair<int, TObject *>> fHistActionsItems; //! (kind, TMethod / TToggle / TClassMenuItem) per entry
+    TList *fHistActionsToggles = nullptr;            //! TToggle objects of the menu (owned)
 
     TGVSplitter *fSplitter = nullptr;
 
@@ -307,6 +317,10 @@ public:
     CXHist1DPlayer *GetHist1DPlayer() { return fHist1DPlayer; }
     CXSuiteManager *GetSuiteManager() { return fSuiteManager; }
     void ShowSuiteManager();
+
+    //! Rebuilds the Histogram Actions menu with the context menu of the histogram in the selected pad
+    void FillHistActionsMenu();
+    void HandleHistActions(Int_t id);
 
     /// Records in hist the file and the path in the file it was read from
     static void SetHistSource(TH1 *hist, const TString &file, const TString &object_path);
