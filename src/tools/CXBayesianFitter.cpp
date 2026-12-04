@@ -654,8 +654,8 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
         c->cd();
         auto *pt = new TPad(Form("%s_trace%d", name, k), "", 0., y1, xsplit, y2);
         double padw  = xsplit * width;
-        int nleft    = (ncol + 1) / 2, nright = ncol / 2; // same frame in every row: the steps line up
-        double lmarg = (nleft * axis_px + 6.) / padw, rmarg = (std::max(nright * axis_px, 22.) + 8.) / padw;
+        // all the axes on the left, on one line: each spans its own band (same frame in every row: the steps line up)
+        double lmarg = (axis_px + 6.) / padw, rmarg = 30. / padw;
         pt->SetLeftMargin(lmarg);
         pt->SetRightMargin(rmarg);
         pt->SetTopMargin(tmargin);
@@ -706,10 +706,9 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
                 gp->Draw("L");
             }
 
-            // axis: m = 0, 2, ... on the left, m = 1, 3, ... on the right, the next ones further out
-            bool left  = (m % 2 == 0);
-            int slot   = m / 2;
-            double xn  = left ? lmarg - slot * axis_px / padw : 1. - rmarg + slot * axis_px / padw;
+            // axis on the left edge of the frame, over the quantity's band only
+            const bool left = true;
+            double xn       = lmarg;
             double xa  = xuser(xn);
             // round tick values (TGaxis does not find them when the range is small compared with the values):
             // axis drawn from the first to the last round value inside [lo, hi], without optimisation
