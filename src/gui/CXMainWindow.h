@@ -253,6 +253,8 @@ public:
 
     void UpdateContextMenus();
     void PopUpFindPeaks(TObject *c);
+    void PopUpFindPeaksSettings(TObject *c);
+    void PopUpClearPeaks(TObject *c);
     void PopUpFitPeaks(TObject *c);
     void PopUpShowBackground(TObject *c);
     void AddToStoredSpectra(TObject *c);

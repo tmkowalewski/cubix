@@ -94,9 +94,6 @@ class CXHist1DPlayer : public TGVerticalFrame
   private:
     CXMainWindow* fMainWindow = nullptr;
 
-    TGNumberEntry* fSigmaSPEntry     = nullptr;
-    TGNumberEntry* fThresholdSPEntry = nullptr;
-    TGNumberEntry* fTextSize         = nullptr;
 
     TGComboBox*    fMinimizer  = nullptr;
     TGComboBox*    fAlgorithm  = nullptr;
@@ -108,6 +105,11 @@ class CXHist1DPlayer : public TGVerticalFrame
     TGNumberEntry* fMCMCBurnIn = nullptr;
     TGCheckButton* fShowBand   = nullptr;
     TGNumberEntry* fBandCL     = nullptr; ///< percent
+
+    // peak search (right click on a histogram: Find Peaks)
+    Double_t fPeakSearchSigma     = 2.;   ///< TSpectrum sigma (bins)
+    Double_t fPeakSearchThreshold = 0.05; ///< fraction of the highest peak
+    Double_t fPeakSearchLabelSize = 0.03; ///< energy labels of the markers
 
     TList* fListOfFitObjects      = nullptr;
     TList* fListOfFitObjectsSaved = nullptr;
@@ -144,6 +146,8 @@ class CXHist1DPlayer : public TGVerticalFrame
     Bool_t IsCurrentFit() { return DoNewFit; }
 
     void PeakSearch();
+    //! Asks the peak search settings (filled with the current ones), clears the markers and searches
+    void PeakSearchWithSettings();
     void PeakSearchClear();
     void NewFit();
     void NewBgdFit();

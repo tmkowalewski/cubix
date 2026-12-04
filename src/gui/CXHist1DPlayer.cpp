@@ -68,50 +68,8 @@ using namespace std;
 CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UInt_t h)
     : TGVerticalFrame(MotherFrame, w, h, kFixedWidth)
 {
-    /// Search Peak
-    TGGroupFrame* fGroupFrame = new TGGroupFrame(MotherFrame, "Peak search", kVerticalFrame);
-    fGroupFrame->SetTextColor(CXblue);
-    fGroupFrame->SetTitlePos(TGGroupFrame::kLeft); // right aligned
-    AddFrame(fGroupFrame, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, 3, 3, 0, 0));
-
-    TGCompositeFrame* fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
-    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Sigma"),
-                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 5, 10, 0, 0));
-    fSigmaSPEntry = new TGNumberEntry(fHorizontalFrame, 2, 3, 0, TGNumberFormat::kNESReal,
-                                      TGNumberFormat::kNEANonNegative, TGNumberFormat::kNELNoLimits);
-    fHorizontalFrame->AddFrame(fSigmaSPEntry,
-                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 1, 3, 0, 0));
-
-    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Threshold"),
-                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 10, 5, 0, 0));
-    fThresholdSPEntry =
-        new TGNumberEntry(fHorizontalFrame, 0.05, 4, 0, TGNumberFormat::kNESReal, TGNumberFormat::kNEANonNegative,
-                          TGNumberFormat::kNELLimitMinMax, 0.001, 0.999);
-    fHorizontalFrame->AddFrame(fThresholdSPEntry,
-                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 1, 3, 0, 0));
-
-    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Size"),
-                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 10, 5, 0, 0));
-    fTextSize = new TGNumberEntry(fHorizontalFrame, 0.03, 4, 0, TGNumberFormat::kNESRealTwo,
-                                  TGNumberFormat::kNEANonNegative, TGNumberFormat::kNELLimitMinMax, 0.01, 0.1);
-    fHorizontalFrame->AddFrame(fTextSize, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 1, 3, 0, 0));
-
-    fGroupFrame->AddFrame(fHorizontalFrame,
-                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
-
-    fHorizontalFrame           = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
-    TGTextButton* SearchButton = new TGTextButton(fHorizontalFrame, "Search");
-    SearchButton->SetTextColor(CXred);
-    SearchButton->Connect("Clicked()", "CXHist1DPlayer", this, "PeakSearch()");
-    fHorizontalFrame->AddFrame(SearchButton, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 5, 10, 0, 0));
-
-    TGTextButton* ClearButton = new TGTextButton(fHorizontalFrame, "Clear");
-    ClearButton->Connect("Clicked()", "CXHist1DPlayer", this, "PeakSearchClear()");
-    ClearButton->SetTextColor(CXred);
-    fHorizontalFrame->AddFrame(ClearButton, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 10, 5, 0, 0));
-
-    fGroupFrame->AddFrame(fHorizontalFrame,
-                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
+    TGGroupFrame*     fGroupFrame      = nullptr;
+    TGCompositeFrame* fHorizontalFrame = nullptr;
 
     /// Fitting method
 
@@ -688,6 +646,30 @@ void CXHist1DPlayer::PeakSearchClear()
     fMainWindow->RefreshPads();
 }
 
+void CXHist1DPlayer::PeakSearchWithSettings()
+{
+    TString sigma     = Form("%g", fPeakSearchSigma);
+    TString threshold = Form("%g", fPeakSearchThreshold);
+    TString size      = Form("%g", fPeakSearchLabelSize);
+    Bool_t  ok        = kFALSE;
+    auto*   diag      = new CXDialogBox(GetMainFrame(), "Find peaks");
+    diag->Add("Sigma (bins)", sigma);
+    diag->Add("Threshold (fraction of the highest peak)", threshold);
+    diag->Add("Label size", size);
+    diag->Popup(&ok);
+    if (!ok) return;
+    if (sigma.Atof() <= 0. || threshold.Atof() <= 0. || threshold.Atof() >= 1. || size.Atof() <= 0.)
+    {
+        gbash_color->WarningMessage("Find peaks: sigma > 0, 0 < threshold < 1 and label size > 0 are needed --> ignored");
+        return;
+    }
+    fPeakSearchSigma     = sigma.Atof();
+    fPeakSearchThreshold = threshold.Atof();
+    fPeakSearchLabelSize = size.Atof();
+    PeakSearchClear();
+    PeakSearch();
+}
+
 void CXHist1DPlayer::PeakSearch()
 {
     //    PeakSearchClear();
@@ -705,7 +687,7 @@ void CXHist1DPlayer::PeakSearch()
     gPad = fMainWindow->GetSelectedPad(); // GetHisto selects the canvas when no pad was selected
 
     TSpectrum* tspec = new TSpectrum;
-    tspec->Search(fCurrentHist, fSigmaSPEntry->GetNumber(), "goff", fThresholdSPEntry->GetNumber());
+    tspec->Search(fCurrentHist, fPeakSearchSigma, "goff", fPeakSearchThreshold);
 
     Int_t NPeaks = tspec->GetNPeaks();
 
@@ -729,7 +711,7 @@ void CXHist1DPlayer::PeakSearch()
         if (found) continue;
 
         CXArrow* GammaArrow = new CXArrow((CXFit*)nullptr, Energy, (Value + MaxGlob / 100.), (Value + MaxGlob / 15.),
-                                          0.01, fTextSize->GetNumber(), "<|");
+                                          0.01, fPeakSearchLabelSize, "<|");
 
         GammaArrow->SetAngle(40);
         GammaArrow->SetLineColor(fCurrentHist->GetLineColor());

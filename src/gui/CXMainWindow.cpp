@@ -532,10 +532,6 @@ void CXMainWindow::HandleMovement(Int_t EventType, Int_t EventX, Int_t EventY, T
 
         if ((EKeySym)EventY == kKey_s && !fCTRL)
         {
-            if (IsHist1DPlayerEnabled == false)
-                ToggleTab(IsHist1DPlayerEnabled, fHist1DPlayerTab, fHist1DPlayer->GetName());
-            fMainTab->SetTab(fHist1DPlayer->GetName());
-
             fHist1DPlayer->PeakSearchClear();
             fHist1DPlayer->PeakSearch();
         }
@@ -1330,6 +1326,10 @@ void CXMainWindow::UpdateContextMenus()
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Clear Peak Markers", "PopUpClearPeaks", this, "TObject *", 0);
+    ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks...", "PopUpFindPeaksSettings", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks", "PopUpFindPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Show Background", "PopUpShowBackground", this, "TObject *", 0);
@@ -1372,6 +1372,10 @@ void CXMainWindow::UpdateContextMenus()
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Clear Peak Markers", "PopUpClearPeaks", this, "TObject *", 0);
+    ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks...", "PopUpFindPeaksSettings", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks", "PopUpFindPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Show Background", "PopUpShowBackground", this, "TObject *", 0);
@@ -1410,6 +1414,10 @@ void CXMainWindow::UpdateContextMenus()
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Clear Peak Markers", "PopUpClearPeaks", this, "TObject *", 0);
+    ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks...", "PopUpFindPeaksSettings", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks", "PopUpFindPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Show Background", "PopUpShowBackground", this, "TObject *", 0);
@@ -1447,6 +1455,10 @@ void CXMainWindow::UpdateContextMenus()
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Add to Stored spectra", "AddToStoredSpectra", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
+    ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Clear Peak Markers", "PopUpClearPeaks", this, "TObject *", 0);
+    ml->AddFirst(n);
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks...", "PopUpFindPeaksSettings", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Find Peaks", "PopUpFindPeaks", this, "TObject *", 0);
     ml->AddFirst(n);
@@ -1734,12 +1746,28 @@ void CXMainWindow::PopUpFindPeaks(TObject *c)
 
     if (!SelectHistoPad(hist))
         return;
-    if (IsHist1DPlayerEnabled == false)
-        ToggleTab(IsHist1DPlayerEnabled, fHist1DPlayerTab, fHist1DPlayer->GetName());
-
-    fMainTab->SetTab(fHist1DPlayer->GetName());
 
     fHist1DPlayer->PeakSearch();
+}
+
+void CXMainWindow::PopUpFindPeaksSettings(TObject *c)
+{
+    auto *hist = dynamic_cast<TH1 *>(c);
+
+    if (!SelectHistoPad(hist))
+        return;
+
+    fHist1DPlayer->PeakSearchWithSettings();
+}
+
+void CXMainWindow::PopUpClearPeaks(TObject *c)
+{
+    auto *hist = dynamic_cast<TH1 *>(c);
+
+    if (!SelectHistoPad(hist))
+        return;
+
+    fHist1DPlayer->PeakSearchClear();
 }
 
 void CXMainWindow::PopUpFitPeaks(TObject *c)
