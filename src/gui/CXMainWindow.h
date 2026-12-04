@@ -248,6 +248,8 @@ public:
     void CloseTab(TGTab *tab, Int_t tabnr);
     void CloseCanvasTab(Int_t n) { return CloseTab(fCanvasTab, n); }
     void CloseToolsTab(Int_t tabnr);
+    //! Opens or closes the tool tab of that name (Files, WS Manager, 1DPlayer...)
+    void ToggleToolTab(const TString &name);
     void DoTab(Int_t tabnr = 0);
 
     void DoDraw(TObject *obj, TString DrawOpt);
@@ -317,6 +319,12 @@ public:
     CXHist1DPlayer *GetHist1DPlayer() { return fHist1DPlayer; }
     CXSuiteManager *GetSuiteManager() { return fSuiteManager; }
     void ShowSuiteManager();
+
+    //! Session file: the ROOT file of the file list, the canvas tabs and their histograms; written when cubix quits
+    static TString SessionFile();
+    void SaveSession();
+    //! Reopens the session of SessionFile(): opens the file, recreates the tabs and redraws the histograms
+    Bool_t RestoreSession();
 
     //! Rebuilds the Histogram Actions menu with the context menu of the histogram in the selected pad
     void FillHistActionsMenu();

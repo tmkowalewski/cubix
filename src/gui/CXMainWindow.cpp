@@ -62,7 +62,13 @@
 #include "TToggle.h"
 #include "TMethod.h"
 #include "TMethodArg.h"
+#include "TFile.h"
+#include <fstream>
+#include <iomanip>
 #include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <map>
 #include "TFile.h"
 #include "TNamed.h"
 
@@ -634,7 +640,12 @@ void CXMainWindow::SetStatusText(const char *txt, Int_t pi)
 void CXMainWindow::CloseToolsTab(Int_t tabnr)
 {
     TGTabElement *tab = fMainTab->GetTabTab(tabnr);
-    TString Name = tab->GetText()->Data();
+    if (tab)
+        ToggleToolTab(tab->GetText()->Data());
+}
+
+void CXMainWindow::ToggleToolTab(const TString &Name)
+{
     if (Name == fFileList->GetName())
         ToggleTab(IsFileListUtilityEnabled, fFileListTab, Name);
     else if (Name == fLSPlayerTool->GetName())
@@ -1141,6 +1152,13 @@ void CXMainWindow::RefreshPads()
 
 void CXMainWindow::CloseWindow()
 {
+    static Bool_t session_saved = false;
+    if (!session_saved)
+    {
+        session_saved = true;
+        SaveSession();
+    }
+
     if (fGammaSearchWindow)
         fGammaSearchWindow->CloseWindow();
 
@@ -2183,6 +2201,336 @@ void CXMainWindow::wait()
 }
 
 ClassImp(CXMainWindow)
+
+//==================================================================================================
+// Session: the ROOT file of the file list, the canvas tabs and the histograms drawn in them
+//==================================================================================================
+
+TString CXMainWindow::SessionFile()
+{
+    TString f = "${HOME}/.cubix_session";
+    gSystem->ExpandPathName(f);
+    return f;
+}
+
+namespace
+{
+//! Canvas tabs saved in the session: the plain ones (not the GxG, RadGG, RadCube and AngCorr tabs)
+bool IsSessionCanvas(const TString &tab_name) { return tab_name.BeginsWith("Canvas") || tab_name.BeginsWith("MultiPad"); }
+
+//! Sub-pads of a canvas (in Divide() order) and its grid; the canvas itself when not divided
+std::vector<TVirtualPad *> SessionPads(TCanvas *c, Int_t &nx, Int_t &ny)
+{
+    std::vector<TVirtualPad *> pads;
+    std::set<long> xs, ys;
+    for (TObject *o : *c->GetListOfPrimitives())
+        if (auto *p = dynamic_cast<TVirtualPad *>(o))
+        {
+            pads.push_back(p);
+            xs.insert(std::lround(p->GetXlowNDC() * 1000));
+            ys.insert(std::lround(p->GetYlowNDC() * 1000));
+        }
+    nx = ny = 1;
+    if (pads.empty())
+        pads.push_back(c);
+    else
+    {
+        nx = (Int_t)xs.size();
+        ny = (Int_t)ys.size();
+        if ((size_t)(nx * ny) != pads.size())
+        {
+            nx = 1;
+            ny = (Int_t)pads.size();
+        }
+    }
+    return pads;
+}
+} // namespace
+
+void CXMainWindow::SaveSession()
+{
+    if (fCanvasTab == nullptr || fListOfCanvases == nullptr)
+        return;
+    std::ofstream out(SessionFile().Data());
+    if (!out)
+        return;
+    out << "# cubix session, written when cubix quits and reopened at launch (Restore_Session in .cubixrc)\n";
+    if (fFileList && !fFileList->GetCurrentFileName().IsNull())
+        out << "file " << fFileList->GetCurrentFileName() << "\n";
+
+    // the tool tabs (Files, WS Manager, 1DPlayer...), in their order, and the one shown
+    if (fMainTab)
+    {
+        for (int i = 0; i < fMainTab->GetNumberOfTabs(); i++)
+            if (TGTabElement *el = fMainTab->GetTabTab(i))
+                out << "tooltab " << el->GetText()->Data() << "\n";
+        if (TGTabElement *cur = fMainTab->GetCurrentTab())
+            out << "tooltab_current " << cur->GetText()->Data() << "\n";
+    }
+
+    for (int itab = 0; itab < fListOfCanvases->GetEntries(); itab++)
+    {
+        auto *c = dynamic_cast<CXCanvas *>(fListOfCanvases->At(itab));
+        TGTabElement *el = fCanvasTab->GetTabTab(itab);
+        if (c == nullptr || el == nullptr)
+            continue;
+        TString name = el->GetText()->Data();
+        if (!IsSessionCanvas(name))
+            continue;
+        Int_t nx, ny;
+        std::vector<TVirtualPad *> pads = SessionPads(c, nx, ny);
+        out << "canvas " << nx << " " << ny << " " << (c == fCanvas ? 1 : 0) << " " << name << "\n";
+        for (size_t ip = 0; ip < pads.size(); ip++)
+        {
+            TVirtualPad *pad = pads[ip];
+            out << "pad " << ip << " " << pad->GetLogx() << " " << pad->GetLogy() << " " << pad->GetLogz() << "\n";
+            TObjLink *lnk = pad->GetListOfPrimitives()->FirstLink();
+            for (; lnk; lnk = lnk->Next())
+            {
+                auto *h = dynamic_cast<TH1 *>(lnk->GetObject());
+                if (h == nullptr || strcmp(h->GetName(), "hframe") == 0)
+                    continue;
+                TString file, path;
+                if (!GetHistSource(h, file, path))
+                    continue; // made in cubix (projection, sum...): cannot be read again
+                TAxis *ax = h->GetXaxis(), *ay = h->GetYaxis();
+                double x1 = ax->GetBinLowEdge(ax->GetFirst()), x2 = ax->GetBinUpEdge(ax->GetLast());
+                double y1 = 0, y2 = 0;
+                int yset = 0;
+                if (h->GetDimension() > 1)
+                {
+                    y1 = ay->GetBinLowEdge(ay->GetFirst());
+                    y2 = ay->GetBinUpEdge(ay->GetLast());
+                    yset = 1;
+                }
+                else if (h->GetMaximumStored() != -1111 || h->GetMinimumStored() != -1111)
+                {
+                    y1 = h->GetMinimumStored() != -1111 ? h->GetMinimumStored() : pad->GetUymin();
+                    y2 = h->GetMaximumStored() != -1111 ? h->GetMaximumStored() : pad->GetUymax();
+                    if (pad->GetLogy() && h->GetMinimumStored() == -1111)
+                        y1 = std::pow(10., y1);
+                    if (pad->GetLogy() && h->GetMaximumStored() == -1111)
+                        y2 = std::pow(10., y2);
+                    yset = 1;
+                }
+                TString opt = lnk->GetOption();
+                opt.ReplaceAll(" ", "");
+                if (opt.IsNull())
+                    opt = "-";
+                out << std::setprecision(10) << "hist " << x1 << " " << x2 << " " << yset << " " << y1 << " " << y2 << " "
+                    << opt << " " << file << "|" << path << "\n";
+            }
+        }
+    }
+}
+
+Bool_t CXMainWindow::RestoreSession()
+{
+    std::ifstream in(SessionFile().Data());
+    if (!in)
+        return false;
+
+    struct SHist
+    {
+        double x1, x2, y1, y2;
+        int yset;
+        TString opt, file, path;
+    };
+    struct SPad
+    {
+        int logx = 0, logy = 0, logz = 0;
+        std::vector<SHist> hists;
+    };
+    struct SCanvas
+    {
+        int nx = 1, ny = 1, current = 0;
+        TString name;
+        std::vector<SPad> pads;
+    };
+    TString file;
+    std::vector<SCanvas> canvases;
+    std::vector<TString> tooltabs;
+    TString tooltab_current;
+
+    std::string line;
+    while (std::getline(in, line))
+    {
+        std::istringstream ls(line);
+        std::string key;
+        ls >> key;
+        std::string rest;
+        if (key == "tooltab" || key == "tooltab_current")
+        {
+            std::getline(ls >> std::ws, rest);
+            if (key == "tooltab")
+                tooltabs.push_back(rest.c_str());
+            else
+                tooltab_current = rest.c_str();
+        }
+        else if (key == "file")
+        {
+            std::getline(ls >> std::ws, rest);
+            file = rest.c_str();
+        }
+        else if (key == "canvas")
+        {
+            SCanvas c;
+            ls >> c.nx >> c.ny >> c.current;
+            std::getline(ls >> std::ws, rest);
+            c.name = rest.c_str();
+            if (ls.fail() && rest.empty())
+                continue;
+            canvases.push_back(c);
+        }
+        else if (key == "pad" && !canvases.empty())
+        {
+            SPad p;
+            int ip;
+            ls >> ip >> p.logx >> p.logy >> p.logz;
+            canvases.back().pads.push_back(p);
+        }
+        else if (key == "hist" && !canvases.empty() && !canvases.back().pads.empty())
+        {
+            SHist h;
+            std::string opt;
+            ls >> h.x1 >> h.x2 >> h.yset >> h.y1 >> h.y2 >> opt;
+            std::getline(ls >> std::ws, rest);
+            TString src = rest.c_str();
+            Ssiz_t sep = src.Last('|');
+            if (ls.fail() || sep == kNPOS)
+                continue;
+            h.opt = (opt == "-") ? "" : opt.c_str();
+            h.file = src(0, sep);
+            h.path = src(sep + 1, src.Length());
+            canvases.back().pads.back().hists.push_back(h);
+        }
+    }
+
+    // the tool tabs: close those not saved, then open the saved ones in their order
+    if (!tooltabs.empty())
+    {
+        std::vector<TString> open;
+        for (int i = 0; i < fMainTab->GetNumberOfTabs(); i++)
+            open.push_back(fMainTab->GetTabTab(i)->GetText()->Data());
+        for (const TString &name : open)
+            if (std::find(tooltabs.begin(), tooltabs.end(), name) == tooltabs.end())
+                ToggleToolTab(name);
+        for (const TString &name : tooltabs)
+            if (fMainTab->GetTabTab(name) == nullptr)
+                ToggleToolTab(name);
+        if (!tooltab_current.IsNull() && fMainTab->GetTabTab(tooltab_current))
+            fMainTab->SetTab(tooltab_current);
+    }
+
+    // the file of the file list
+    if (!file.IsNull())
+    {
+        if (gSystem->AccessPathName(file))
+            gbash_color->WarningMessage(Form("Last opened file not found, not reopened: %s", file.Data()));
+        else
+            OpenFile(file); // absolute path: the working directory is left alone
+    }
+
+    // the canvas tabs: a single-pad first tab reuses the empty tab of the launch
+    std::map<TString, TFile *> files;
+    TDirectory *sav = gDirectory;
+    Int_t ninitial    = fListOfCanvases->GetEntries();
+    Bool_t reuse      = !canvases.empty() && canvases[0].nx * canvases[0].ny == 1 && ninitial > 0;
+    CXCanvas *current = nullptr;
+    Int_t nhists = 0, nmissing = 0;
+    for (size_t ic = 0; ic < canvases.size(); ic++)
+    {
+        SCanvas &sc = canvases[ic];
+        if (ic == 0 && reuse)
+        {
+            fCanvasTab->SetTab(0);
+            DoTab(0);
+        }
+        else
+            NewTab(sc.nx, sc.ny, sc.name);
+        CXCanvas *c = fCanvas;
+        if (sc.current)
+            current = c;
+        for (size_t ip = 0; ip < sc.pads.size(); ip++)
+        {
+            TVirtualPad *pad = (sc.nx * sc.ny > 1) ? c->GetPad((Int_t)ip + 1) : c;
+            if (pad == nullptr)
+                continue;
+            SPad &sp = sc.pads[ip];
+            pad->cd();
+            fSelectedPad = pad;
+            c->SetClickSelectedPad((TPad *)pad);
+            Bool_t first = true;
+            for (SHist &sh : sp.hists)
+            {
+                TFile *&f = files[sh.file];
+                if (f == nullptr && !gSystem->AccessPathName(sh.file))
+                    f = TFile::Open(sh.file);
+                TH1 *h = (f && !f->IsZombie()) ? f->Get<TH1>(sh.path) : nullptr;
+                if (h == nullptr)
+                {
+                    nmissing++;
+                    gbash_color->WarningMessage(Form("Histogram not found, not redrawn: %s:%s", sh.file.Data(), sh.path.Data()));
+                    continue;
+                }
+                h->SetDirectory(nullptr);
+                SetHistSource(h, sh.file, sh.path);
+                TString opt = sh.opt;
+                if (!first && !opt.Contains("same", TString::kIgnoreCase))
+                    opt += "same";
+                if (first)
+                    pad->Clear();
+                DoDraw(h, opt);
+                if (sh.x2 > sh.x1)
+                    h->GetXaxis()->SetRangeUser(sh.x1, sh.x2);
+                if (sh.yset && sh.y2 > sh.y1)
+                {
+                    if (h->GetDimension() > 1)
+                        h->GetYaxis()->SetRangeUser(sh.y1, sh.y2);
+                    else
+                    {
+                        h->SetMinimum(sh.y1);
+                        h->SetMaximum(sh.y2);
+                    }
+                }
+                first = false;
+                nhists++;
+            }
+            pad->SetLogx(sp.logx);
+            pad->SetLogy(sp.logy);
+            pad->SetLogz(sp.logz);
+            pad->Modified();
+            pad->Update();
+        }
+        c->Modified();
+        c->Update();
+    }
+    for (auto &fe : files)
+        if (fe.second)
+        {
+            fe.second->Close();
+            delete fe.second;
+        }
+    gDirectory = sav;
+
+    // the empty tab of the launch is not needed when the first saved tab is a multi-pad one
+    if (!canvases.empty() && !reuse && ninitial == 1)
+        CloseTab(fCanvasTab, 0);
+
+    if (current)
+    {
+        Int_t idx = fListOfCanvases->IndexOf(current);
+        if (idx >= 0)
+        {
+            fCanvasTab->SetTab(idx);
+            DoTab(idx);
+        }
+    }
+    if (!file.IsNull() || nhists)
+        gbash_color->InfoMessage(Form("Last session restored: %d canvas tab(s), %d histogram(s)%s", (int)canvases.size(), nhists,
+                                      nmissing ? Form(", %d not found", nmissing) : ""));
+    return true;
+}
 
 //==================================================================================================
 // Histogram Actions menu

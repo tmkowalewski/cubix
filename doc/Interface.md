@@ -1,5 +1,29 @@
 # cubix interface notes
 
+## Session restore
+
+When cubix quits, it saves the session in `~/.cubix_session` and restores it at the next launch:
+- **The ROOT file shown in the file list** is reopened.
+- **The tool tabs** of the left panel (Files, WS Manager, AnalysisSuite, 1DPlayer, Editor…) are reopened, and the one that was shown is selected again. Tabs that were closed stay closed. Their contents are not saved: the 1DPlayer panel starts with its default settings.
+- **The canvas tabs** (*Canvas* and *MultiPad* tabs) are recreated with the same pad grid, and the tab that was shown is selected again.
+- **The histograms of each pad** are read again from their files and drawn with the same draw option, overlays included. The x range (and the y range when it was set), and the log scales are kept.
+
+What is not restored:
+- **Histograms made in cubix** (projections, sums, background-subtracted spectra…) are skipped, because they have no file to be read from.
+- **Fits, peak markers and other drawn objects** are not restored. The peak markers of the open analysis suite come back by themselves.
+- **The special tabs** (GxG, RadGG, RadCube, angular correlations) are not restored.
+
+If a file or histogram has been moved or deleted, cubix prints a warning and skips it. A file given on the command line (`cubix file.root`) is opened after the restore and replaces the file in the file list.
+
+The last analysis suite is also reopened (see [AnalysisSuite.md §2](AnalysisSuite.md#2-opening-the-suite-tab)).
+
+`.cubixrc` keys (true/false, default true):
+
+| Key | Effect |
+|---|---|
+| `Restore_Session` | Restore the file, the tool tabs, the canvas tabs and the histograms |
+| `Reopen_Last_Suite` | Reopen the last analysis suite (ignored when `Default_Suite` is set) |
+
 ## Histogram Actions menu
 
 **Histogram Actions** in the menu bar holds the right-click menu of the histogram in the selected pad (the first histogram of the pad, as for the other tools). It is rebuilt every time it opens, so it always matches the histogram currently shown. Its title line gives the class and the name of the histogram.

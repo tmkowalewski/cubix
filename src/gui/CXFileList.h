@@ -73,6 +73,7 @@ protected:
     TObject          *fCurrent = nullptr;
     TObject          *fParent = nullptr;
     TFile            *fCurrentFile = nullptr;
+    TString           fCurrentFileName;  ///< absolute path of the ROOT file shown in the list
 
     CXGFileBrowser   *fBrowser = nullptr;
 
@@ -114,6 +115,8 @@ public:
 
     void DoubleClicked(TGListTreeItem *item, Int_t);
     void SetMainWindow(CXMainWindow *w){fMainWindow = w;}
+    //! Absolute path of the ROOT file shown in the list, empty if none
+    const TString &GetCurrentFileName() const { return fCurrentFileName; }
 private:
 
     int DisplayRadCube(const TString &fname);

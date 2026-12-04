@@ -57,6 +57,7 @@ TString CXWorkspace="";
 TString Default_WS="None";
 TString Default_Suite="None";
 Bool_t Reopen_Last_Suite=kTRUE;
+Bool_t Restore_Session=kTRUE;
 
 CXMainWindow *fCXMainWindow;
 
@@ -110,6 +111,10 @@ bool ReadCubixrc()
         if(Key.EqualTo("Reopen_Last_Suite",TString::kIgnoreCase) && arr->GetEntries()==2) {
             TString v = arr->Last()->GetName();
             Reopen_Last_Suite = !(v.EqualTo("false",TString::kIgnoreCase) || v.EqualTo("no",TString::kIgnoreCase) || v=="0");
+        }
+        if(Key.EqualTo("Restore_Session",TString::kIgnoreCase) && arr->GetEntries()==2) {
+            TString v = arr->Last()->GetName();
+            Restore_Session = !(v.EqualTo("false",TString::kIgnoreCase) || v.EqualTo("no",TString::kIgnoreCase) || v=="0");
         }
         if(Key.EqualTo("Palette",TString::kIgnoreCase) && arr->GetEntries()==2) {
             gEnv->SetValue("CX_Palette",atoi(arr->Last()->GetName()));
@@ -180,6 +185,9 @@ int main(int argc, char **argv)
         if(Default_Suite != "None") fCXMainWindow->GetSuiteManager()->LoadSuite(Default_Suite);
         else if(Reopen_Last_Suite) fCXMainWindow->GetSuiteManager()->LoadLastSuite();
     }
+
+    // the file and histograms open when cubix last quit (after the suite: its peak markers are drawn)
+    if(Restore_Session) fCXMainWindow->RestoreSession();
 
     if(!gSystem->AccessPathName(file)) fCXMainWindow->OpenFile(file);
     

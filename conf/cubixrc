@@ -28,6 +28,15 @@ Default_Suite None
 
 Reopen_Last_Suite true
 
+###############
+### SESSION ###
+###############
+
+# Reopen the file of the file browser and redraw the histograms of the canvas tabs as they were
+# when cubix last quit (saved in ${HOME}/.cubix_session) (true/false)
+
+Restore_Session true
+
 ####################
 ### Plot options ###
 ####################

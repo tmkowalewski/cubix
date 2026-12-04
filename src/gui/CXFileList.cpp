@@ -191,6 +191,7 @@ void CXFileList::DisplayFile(const TString &fname_in)
         fCurrentFile = nullptr;
         fFolders.clear();
     }
+    fCurrentFileName = "";
     if(fname.EndsWith(".root")) {
         // Display content of ROOT file.
         TFile *file = TFile::Open(fname);
@@ -226,6 +227,7 @@ void CXFileList::DisplayFile(const TString &fname_in)
             entry->SetUserData((void*)StrDup(fname));
         }
         fCurrentFile = file;
+        fCurrentFileName = fname;
         fFolders.push_back(file);
 
         if(file->GetListOfKeys()->GetEntries()==1) {

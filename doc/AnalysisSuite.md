@@ -68,6 +68,8 @@ The default is `None`. The path may also be the suite's folder.
 
 To turn off reopening the last suite, add `Reopen_Last_Suite false` to `.cubixrc`.
 
+The file and histograms that were open are restored too, but that is a separate setting, `Restore_Session` (see [Interface.md](Interface.md)).
+
 ---
 
 ## 3. Creating and opening a suite
