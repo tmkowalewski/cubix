@@ -1,12 +1,12 @@
 # Bayesian fitting in cubix
 
-The peak fit and the background fit of the **1DPlayer** tab (Tools → Peak fitter) can sample the posterior distribution of their parameters with a Markov chain Monte Carlo (MCMC), on top of the usual minimizer fit. Both fits can also draw a confidence band around the fitted curve.
+The peak fit and the background fit of the **Peak Fitter** tab (Tools → Peak fitter) can sample the posterior distribution of their parameters with a Markov chain Monte Carlo (MCMC), on top of the usual minimizer fit. Both fits can also draw a confidence band around the fitted curve.
 
 The sampler, `CXBayesianFitter` (`src/tools`), is not tied to spectrum fits. It is meant to be reused, for example to get honest uncertainties on energy and efficiency calibration functions.
 
 ---
 
-## 1. Using it in the 1DPlayer
+## 1. Using it in the Peak Fitter
 
 The **Fitting Method** section (formerly *Minimizer*) holds:
 
@@ -21,7 +21,7 @@ The **Fitting Method** section (formerly *Minimizer*) holds:
 
 ### Running a fit
 
-Peak and background fits run in a background thread, so the window stays usable while a long (Bayesian) fit runs. The results are printed in the terminal and the curves are drawn when the fit ends; the 1DPlayer has no results box any more.
+Peak and background fits run in a background thread, so the window stays usable while a long (Bayesian) fit runs. The results are printed in the terminal and the curves are drawn when the fit ends; the Peak Fitter has no results box any more.
 - **Stop** (between *Fit* and *Clear*, in both the Background Fit and Peak Fit groups) stops the running fit and the queued ones. A stopped fit gives no result. Stop is greyed out when nothing runs.
 - Fits run one at a time: fitting several fits of a pad, or a peak fit and a background fit, queues them.
 - The fit uses the settings at the moment *Fit* was pressed; changing the panel meanwhile affects the next fit only. Arrows moved during the fit are taken into account when it ends.

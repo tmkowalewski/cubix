@@ -4,7 +4,7 @@
 
 When cubix quits, it saves the session in `~/.cubix_session` and restores it at the next launch:
 - **The ROOT file shown in the file list** is reopened.
-- **The tool tabs** of the left panel (Files, WS Manager, AnalysisSuite, 1DPlayer, Editor…) are reopened, and the one that was shown is selected again. Tabs that were closed stay closed. Their contents are not saved: the 1DPlayer panel starts with its default settings.
+- **The tool tabs** of the left panel (Files, WS Manager, Analysis Suite, Peak Fitter, Editor…) are reopened, and the one that was shown is selected again. Tabs that were closed stay closed. Their contents are not saved: the Peak Fitter starts with its default settings.
 - **The canvas tabs** (*Canvas* and *MultiPad* tabs) are recreated with the same pad grid, and the tab that was shown is selected again.
 - **The histograms of each pad** are read again from their files and drawn with the same draw option, overlays included. The x range (and the y range when it was set), and the log scales are kept.
 

@@ -113,6 +113,31 @@ ULong_t CXorange;
 
 namespace
 {
+// Text of the tool tabs: TGWindow::GetName() drops the spaces of the panel names ("Analysis Suite" ->
+// "AnalysisSuite"), and the 1D player is shown as in the Tools menu
+const std::vector<std::pair<TString, TString>> kToolTabLabels = {
+    {"SavedList", "Saved List"},       {"WSManager", "WS Manager"},     {"AnalysisSuite", "Analysis Suite"},
+    {"BkgdPlayer", "Bkgd Player"},     {"1DPlayer", "Peak Fitter"},     {"1DCalib", "1D Calib"},
+    {"Efficiencyfit", "Efficiency fit"}, {"2DPlayer", "2D Player"},     {"Rad2DPlayer", "Rad2D Player"},
+    {"RadCubePlayer", "RadCube Player"}, {"LSPlayer", "LS Player"}};
+//! Tab text of a panel name
+TString ToolTabLabel(const TString &name)
+{
+    for (auto &nl : kToolTabLabels)
+        if (nl.first == name) return nl.second;
+    return name;
+}
+//! Panel name of a tab text (a panel name is returned as is: session files written before the labels)
+TString ToolTabName(const TString &label)
+{
+    for (auto &nl : kToolTabLabels)
+        if (nl.second == label) return nl.first;
+    return label;
+}
+} // namespace
+
+namespace
+{
 //! Popup menu refilled by the main window each time it opens (Histogram Actions)
 class CXHistActionsPopup : public TGPopupMenu
 {
@@ -387,7 +412,7 @@ void CXMainWindow::Init()
     fFileList->SetMainWindow(this);
     fFileList->SetName(Name);
     fFileListTab->AddFrame(fFileList, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX | kLHintsExpandY, 0, 4, 0, 0));
-    fMainTab->GetTabTab(fFileList->GetName())->ShowClose();
+    fMainTab->GetTabTab(ToolTabLabel(fFileList->GetName()))->ShowClose();
     ToggleTab(IsFileListUtilityEnabled, fFileListTab, fFileList->GetName());
 
     //    //////////////////******************** partie droite ********************////////////////////////////////
@@ -559,7 +584,7 @@ void CXMainWindow::HandleMovement(Int_t EventType, Int_t EventX, Int_t EventY, T
         {
             if (IsHist1DPlayerEnabled == false)
                 ToggleTab(IsHist1DPlayerEnabled, fHist1DPlayerTab, fHist1DPlayer->GetName());
-            fMainTab->SetTab(fHist1DPlayer->GetName());
+            fMainTab->SetTab(ToolTabLabel(fHist1DPlayer->GetName()));
 
             fHist1DPlayer->NewFit();
         }
@@ -578,7 +603,7 @@ void CXMainWindow::HandleMovement(Int_t EventType, Int_t EventX, Int_t EventY, T
         {
             if (IsHist1DCalibPlayerEnabled == false)
                 ToggleTab(IsHist1DCalibPlayerEnabled, fHist1DCalibTab, fHist1DCalib->GetName());
-            fMainTab->SetTab(fHist1DCalib->GetName());
+            fMainTab->SetTab(ToolTabLabel(fHist1DCalib->GetName()));
             fHist1DCalib->Calibrate();
         }
         if ((EKeySym)EventY == kKey_n && !fCTRL)
@@ -646,8 +671,9 @@ void CXMainWindow::CloseToolsTab(Int_t tabnr)
         ToggleToolTab(tab->GetText()->Data());
 }
 
-void CXMainWindow::ToggleToolTab(const TString &Name)
+void CXMainWindow::ToggleToolTab(const TString &label)
 {
+    const TString Name = ToolTabName(label); // the panel name (a tab label or a name of an older session file)
     if (Name == fFileList->GetName())
         ToggleTab(IsFileListUtilityEnabled, fFileListTab, Name);
     else if (Name == fLSPlayerTool->GetName())
@@ -755,21 +781,21 @@ void CXMainWindow::DoTab(Int_t tabnr)
     if (name.BeginsWith("RadCube"))
     {
         if (IsRadCubePlayerEnabled)
-            fMainTab->SetTab(fRadCubePlayer->GetName());
+            fMainTab->SetTab(ToolTabLabel(fRadCubePlayer->GetName()));
         else
             ToggleTab(IsRadCubePlayerEnabled, fRadCubePlayerTab, fRadCubePlayer->GetName());
     }
     else if (name.BeginsWith("RadGG"))
     {
         if (IsRad2DPlayerEnabled)
-            fMainTab->SetTab(fRad2DPlayer->GetName());
+            fMainTab->SetTab(ToolTabLabel(fRad2DPlayer->GetName()));
         else
             ToggleTab(IsRad2DPlayerEnabled, fRad2DPlayerTab, fRad2DPlayer->GetName());
     }
     else if (name.BeginsWith("GxG"))
     {
         if (IsHist2DPlayerEnabled)
-            fMainTab->SetTab(fHist2DPlayer->GetName());
+            fMainTab->SetTab(ToolTabLabel(fHist2DPlayer->GetName()));
         else
             ToggleTab(IsHist2DPlayerEnabled, fHist2DPlayerTab, fHist2DPlayer->GetName());
     }
@@ -1013,8 +1039,9 @@ void CXMainWindow::HandleMenu(Int_t id)
     }
 }
 
-void CXMainWindow::ToggleTab(Bool_t &Enable, TGCompositeFrame *tab, const char *name)
+void CXMainWindow::ToggleTab(Bool_t &Enable, TGCompositeFrame *tab, const char *panel_name)
 {
+    const TString name = ToolTabLabel(panel_name); // text of the tab
     if (!Enable)
     {
         fMainTab->AddTab(name, tab);
@@ -1027,7 +1054,7 @@ void CXMainWindow::ToggleTab(Bool_t &Enable, TGCompositeFrame *tab, const char *
 
         if (fMainTab->GetNumberOfTabs() > 3)
         {
-            TString Name = fMainTab->GetTabTab(0)->GetText()->GetString();
+            TString Name = ToolTabName(fMainTab->GetTabTab(0)->GetText()->GetString());
 
             if (Name == fFileList->GetName())
                 ToggleTab(IsFileListUtilityEnabled, fFileListTab, Name);
@@ -1680,7 +1707,7 @@ void CXMainWindow::PopUpEval2DBackground(TObject *c)
     if (IsBkdUtilityEnabled == false)
         ToggleTab(IsBkdUtilityEnabled, fBkdToolTab, fBkdSubtract->GetName());
 
-    fMainTab->SetTab(fBkdSubtract->GetName());
+    fMainTab->SetTab(ToolTabLabel(fBkdSubtract->GetName()));
 
     fBkdSubtract->Do2DEvaluation(hist);
 }
@@ -1692,7 +1719,7 @@ void CXMainWindow::PopUpInitGG(TObject *c)
     if (IsHist2DPlayerEnabled == false)
         ToggleTab(IsHist2DPlayerEnabled, fHist2DPlayerTab, fHist2DPlayer->GetName());
 
-    fMainTab->SetTab(fHist2DPlayer->GetName());
+    fMainTab->SetTab(ToolTabLabel(fHist2DPlayer->GetName()));
 
     fHist2DPlayer->InitGG(hist);
 }
@@ -1704,7 +1731,7 @@ void CXMainWindow::PopUpInitRadGG(TObject *c)
     if (IsRad2DPlayerEnabled == false)
         ToggleTab(IsRad2DPlayerEnabled, fRad2DPlayerTab, fRad2DPlayer->GetName());
 
-    fMainTab->SetTab(fRad2DPlayer->GetName());
+    fMainTab->SetTab(ToolTabLabel(fRad2DPlayer->GetName()));
 
     fRad2DPlayer->Init(hist);
 }
@@ -1714,7 +1741,7 @@ void CXMainWindow::InitRadCubePlayer(CXRadReader *radreader)
     if (IsRadCubePlayerEnabled == false)
         ToggleTab(IsRadCubePlayerEnabled, fRadCubePlayerTab, fRadCubePlayer->GetName());
 
-    fMainTab->SetTab(fRadCubePlayer->GetName());
+    fMainTab->SetTab(ToolTabLabel(fRadCubePlayer->GetName()));
 
     fRadCubePlayer->Init(radreader);
 }
@@ -1784,7 +1811,7 @@ void CXMainWindow::PopUpShowBackground(TObject *c)
     if (IsBkdUtilityEnabled == false)
         ToggleTab(IsBkdUtilityEnabled, fBkdToolTab, fBkdSubtract->GetName());
 
-    fMainTab->SetTab(fBkdSubtract->GetName());
+    fMainTab->SetTab(ToolTabLabel(fBkdSubtract->GetName()));
 
     fBkdSubtract->DoActivate();
 
@@ -1803,7 +1830,7 @@ void CXMainWindow::AddToStoredSpectra(TObject *c)
         if (IsSavedListEnabled == false)
             ToggleTab(IsSavedListEnabled, fSavedListTab, fSavedList->GetName());
         else
-            fMainTab->SetTab(fSavedList->GetName());
+            fMainTab->SetTab(ToolTabLabel(fSavedList->GetName()));
     }
 
     TObject *o = c;
@@ -1856,7 +1883,7 @@ void CXMainWindow::PopUpFitPeaks(TObject *c)
     if (IsHist1DPlayerEnabled == false)
         ToggleTab(IsHist1DPlayerEnabled, fHist1DPlayerTab, fHist1DPlayer->GetName());
 
-    fMainTab->SetTab(fHist1DPlayer->GetName());
+    fMainTab->SetTab(ToolTabLabel(fHist1DPlayer->GetName()));
 
     fHist1DPlayer->NewFit();
 }
@@ -2189,7 +2216,7 @@ void CXMainWindow::ShowSuiteManager()
     if (!IsSuiteManagerEnabled)
         ToggleTab(IsSuiteManagerEnabled, fSuiteManagerTab, fSuiteManager->GetName());
     else
-        fMainTab->SetTab(fSuiteManager->GetName());
+        fMainTab->SetTab(ToolTabLabel(fSuiteManager->GetName()));
 }
 
 void CXMainWindow::OpenFile(TString filename)

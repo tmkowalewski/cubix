@@ -85,7 +85,7 @@ The *Analysis suite* box has four buttons:
 - **Close**: closes the suite. The suite is saved after every change, so closing doesn't lose anything.
 - **Settings**: opens the suite settings (see [§12](#12-suite-settings-and-naming-rules)).
 
-Only one suite is open at a time. When no suite is open, **Save fit result** in the 1D player behaves as it always has.
+Only one suite is open at a time. When no suite is open, **Save fit result** in the Peak Fitter behaves as it always has.
 
 ---
 
