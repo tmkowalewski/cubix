@@ -510,6 +510,17 @@ void CXFit::Fit()
             gbash_color->WarningMessage(Form("Bayesian fit failed (%s): minimizer result kept", bayes.GetError().c_str()));
     }
 
+    // linked FWHM / tails: the parameter of peak 0 is the fitted (or sampled) one, those of the other peaks are fixed
+    // copies. Give the copies its value and its error, so that each peak reports the shared value with its uncertainty
+    // (a fixed parameter has no error of its own)
+    for (auto i = 1U; i < fEnergies.size(); i++)
+        for (int k : {bindFWHM ? 2 : -1, bindLT ? 3 : -1, bindRT ? 4 : -1})
+            if (k >= 0)
+            {
+                fFitFunction->SetParameter(4 + i * 6 + k, fFitFunction->GetParameter(4 + k));
+                fFitFunction->SetParError(4 + i * 6 + k, fFitFunction->GetParError(4 + k));
+            }
+
     // structured copy of the fit, used by the analysis suites
     fRecord.range_min = fBackgd[0];
     fRecord.range_max = fBackgd[1];

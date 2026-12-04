@@ -47,6 +47,10 @@ Signs of trouble:
 
 The window shows the last fit only; a new fit (of either method) replaces it.
 
+### Linked parameters
+
+With **Linked** FWHM (or left / right tail), the peak function uses peak 0's value for every peak, and the parameters of the other peaks are fixed copies. The MCMC therefore samples a single width, as the minimizer fits a single width. After the fit, with either method, the copies get the value and the error (the posterior mean and standard deviation in a Bayesian fit) of peak 0's parameter. Every peak then shows the shared width and its uncertainty, and the frequentist area error of every peak includes the width error. Before, the copies had an error of 0. The areas use the shared width sample by sample.
+
 ### Background fit
 
 The Bayesian background fit uses the counts of the background windows only, with a binned Poisson likelihood.
