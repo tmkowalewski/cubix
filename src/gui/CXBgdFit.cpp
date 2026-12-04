@@ -245,7 +245,8 @@ void CXBgdFit::Fit()
 
     // Bayesian method: posterior of the background parameters from the counts of the background windows
     // (binned Poisson likelihood), started from the minimizer result
-    CXBayesianFitter bayes;
+    auto bayes_ptr = std::make_shared<CXBayesianFitter>(); // kept by the player for the MCMC plots
+    CXBayesianFitter &bayes = *bayes_ptr;
     bool bayes_ok = false;
     if(fPlayer->IsBayesian()) {
         auto &st = bayes.GetSettings();
@@ -294,11 +295,12 @@ void CXBgdFit::Fit()
     if(bayes_ok) {
         TF1 *f = fBackFunction;
         double width = fHistogram->GetBinWidth(1);
-        bgd_post = bayes.GetSummary([f, bgdLow, bgdHigh, width](const double *p) {
+        bgd_post = bayes.AddDerivedQuantity("Bgd area", [f, bgdLow, bgdHigh, width](const double *p) {
             f->SetParameters(p);
             return f->Integral(bgdLow, bgdHigh, 1e-6) / width;
         });
         bayes.UpdateTF1(fBackFunction); // the integrals changed the parameters
+        bayes.SetDiagnosticsGroups({{"Background", {"Bgd area"}}}); // MCMC plots: the area only
         if(bgd_post.valid) {
             BgdArea = bgd_post.mean;
             CorrArea = Area - BgdArea;
@@ -374,6 +376,9 @@ void CXBgdFit::Fit()
             fBand->Draw("F");
         }
     }
+
+    fPlayer->SetLastBayesianFit(bayes_ok ? bayes_ptr : nullptr,
+                                Form("%s, background fit [%g, %g]", fHistogram->GetName(), fBackgd.front(), fBackgd.back()));
 
     fBackFunction->Draw("same");
 

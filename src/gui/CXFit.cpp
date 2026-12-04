@@ -478,7 +478,8 @@ void CXFit::Fit()
     // same likelihood as the minimizer (Poisson with the L option, else chi2), flat priors within the limits
     TString         Opt = FitOpt;
     Opt.ToUpper();
-    CXBayesianFitter bayes;
+    auto             bayes_ptr = std::make_shared<CXBayesianFitter>(); // kept by the player for the MCMC plots
+    CXBayesianFitter& bayes    = *bayes_ptr;
     bool             bayes_ok = false;
     if (fPlayer->IsBayesian())
     {
@@ -495,6 +496,13 @@ void CXFit::Fit()
         {
             bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations
             bayes_ok = true;
+            // MCMC plots: one row per peak with its centroid, FWHM (none when fixed or linked to peak 0) and area
+            std::vector<std::pair<std::string, std::vector<std::string>>> diag;
+            for (auto i = 0U; i < fEnergies.size(); i++)
+                diag.push_back({Form("Peak %u", i),
+                                {fFitFunction->GetParName(4 + i * 6 + 1), fFitFunction->GetParName(4 + i * 6 + 2),
+                                 Form("Area (peak %u)", i)}});
+            bayes.SetDiagnosticsGroups(diag);
             gbash_color->InfoMessage(Form("Bayesian fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s (%s likelihood)",
                                           st.steps, st.burn_in, 100. * bayes.GetAcceptanceRate(), watch.RealTime(),
                                           poisson ? "Poisson" : "chi2"));
@@ -673,7 +681,7 @@ void CXFit::Fit()
                 double T = TMath::Abs(t);
                 return exp(-0.5 * T * T) / T + sqrt2pi / 2 * std::erf(T / sqrt(2.));
             };
-            area_post = bayes.GetSummary([=](const double* p) {
+            area_post = bayes.AddDerivedQuantity(Form("Area (peak %d)", i), [=](const double* p) {
                 double tails = (useLT ? tail(p[iL]) : sqrt2pi / 2) + (useRT ? tail(p[iR]) : sqrt2pi / 2);
                 return tails * p[iA] * p[iF] / sqrt(8. * log(2.)) / width;
             });
@@ -810,6 +818,8 @@ void CXFit::Fit()
     fsavedStream << endl;
 
     fHasResult = true;
+    fPlayer->SetLastBayesianFit(bayes_ok ? bayes_ptr : nullptr,
+                                Form("%s, peak fit [%g, %g]", fHistogram->GetName(), fBackgd[0], fBackgd[1]));
 
     // band of the fit function: posterior curves (Bayesian), or covariance propagation (minimizer)
     delete fBand;

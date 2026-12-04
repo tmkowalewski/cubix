@@ -19,7 +19,7 @@ file(GLOB headers ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
 list(REMOVE_ITEM headers ${CMAKE_CURRENT_SOURCE_DIR}/LinkDef.h)
 
 include(GenerateROOTLibrary)
-set(TOOLS_ROOT_DEPS ROOT::Hist ROOT::Gui)
+set(TOOLS_ROOT_DEPS ROOT::Hist ROOT::Gpad ROOT::Gui)
 if(HAS_MATHMORE)
     list(APPEND TOOLS_ROOT_DEPS ROOT::MathMore)
 endif()

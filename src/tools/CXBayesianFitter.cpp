@@ -18,7 +18,17 @@
 #include "Fit/PoissonLikelihoodFCN.h"
 #include "HFitInterface.h"
 #include "Math/WrappedMultiTF1.h"
+#include "TCanvas.h"
+#include "TColor.h"
 #include "TF1.h"
+#include "TGaxis.h"
+#include "THLimitsFinder.h"
+#include "TLatex.h"
+#include "TLine.h"
+#include "TPad.h"
+#include "TROOT.h"
+#include "TStyle.h"
+#include "TH1D.h"
 #include "TFitResult.h"
 #include "TGraph.h"
 #include "TH1.h"
@@ -67,6 +77,10 @@ void CXBayesianFitter::ResetResults()
     fSamples.clear();
     fWeights.clear();
     fBestPoint.clear();
+    fTraceSteps.clear();
+    fTracePoints.clear();
+    fDerivedNames.clear();
+    fDerivedValues.clear();
     fAcceptance = 0.;
     fNLLMin     = 0.;
     fError.clear();
@@ -404,6 +418,8 @@ bool CXBayesianFitter::Run()
     fNLLMin        = nll_cur;
     fBestPoint     = full(cur);
     bool new_point = true; // the current point is not stored yet
+    fTraceSteps.push_back(0);
+    fTracePoints.push_back(fBestPoint);
     for (int step = 0; step < fSettings.steps; step++)
     {
         // mixture of the Gaussian (symmetric) and of a uniform draw in the ranges (independent of the current point,
@@ -431,6 +447,8 @@ bool CXBayesianFitter::Run()
             for (size_t k = 0; k < nfree; k++) vcur[k]->setVal(cur[k]);
             accepted++;
             new_point = true;
+            fTraceSteps.push_back(step);
+            fTracePoints.push_back(full(cur));
             if (nll_cur < fNLLMin)
             {
                 fNLLMin    = nll_cur;
@@ -503,6 +521,305 @@ CXPosteriorSummary CXBayesianFitter::GetSummary(const function<double(const doub
     s.hi     = Quantile(vw, 0.5 * (1. + fSettings.cl));
     s.valid  = true;
     return s;
+}
+
+CXPosteriorSummary CXBayesianFitter::AddDerivedQuantity(const string &name, const function<double(const double *)> &g)
+{
+    vector<double> values;
+    values.reserve(fSamples.size());
+    for (auto &p : fSamples) values.push_back(g(p.data()));
+    size_t k = 0;
+    // same order as the samples: the summary reads the stored values
+    CXPosteriorSummary s = GetSummary([&values, &k](const double *) { return values[k++]; });
+    if (s.valid)
+    {
+        fDerivedNames.push_back(name);
+        fDerivedValues.push_back(std::move(values));
+    }
+    return s;
+}
+
+TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) const
+{
+    if (!HasResult()) return nullptr;
+
+    // every free parameter and derived quantity: trace (step graph) and posterior
+    struct Quantity
+    {
+        string name;
+        vector<double> steps, vals;      ///< trace, burn-in included for the parameters
+        vector<pair<double, double>> vw; ///< posterior samples (value, weight)
+        CXPosteriorSummary s;
+    };
+    vector<Quantity> all;
+    const double nsteps = fSettings.steps;
+    for (size_t i = 0; i < fValues.size(); i++)
+    {
+        if (fFixed[i]) continue;
+        Quantity q;
+        q.name = fNames[i].empty() ? Form("p%zu", i) : fNames[i];
+        for (size_t t = 0; t < fTracePoints.size(); t++)
+        {
+            double end = t + 1 < fTraceSteps.size() ? fTraceSteps[t + 1] : nsteps;
+            q.steps.push_back(fTraceSteps[t]);
+            q.vals.push_back(fTracePoints[t][i]);
+            q.steps.push_back(end);
+            q.vals.push_back(fTracePoints[t][i]);
+        }
+        for (size_t k = 0; k < fSamples.size(); k++) q.vw.emplace_back(fSamples[k][i], fWeights[k]);
+        q.s = GetSummary(i);
+        all.push_back(std::move(q));
+    }
+    for (size_t d = 0; d < fDerivedNames.size(); d++)
+    {
+        Quantity q;
+        q.name      = fDerivedNames[d];
+        double step = fSettings.burn_in;
+        for (size_t k = 0; k < fSamples.size(); k++)
+        {
+            q.steps.push_back(step);
+            q.vals.push_back(fDerivedValues[d][k]);
+            step += fWeights[k];
+            q.steps.push_back(step);
+            q.vals.push_back(fDerivedValues[d][k]);
+            q.vw.emplace_back(fDerivedValues[d][k], fWeights[k]);
+        }
+        size_t k          = 0;
+        const auto &vals  = fDerivedValues[d];
+        q.s               = GetSummary([&vals, &k](const double *) { return vals[k++]; });
+        all.push_back(std::move(q));
+    }
+
+    // rows
+    // rows: each member keeps its position in its group (colour, axis side and posterior column), so that the same
+    // role has the same place in every row even when a quantity is missing (fixed parameter)
+    vector<pair<string, vector<pair<const Quantity *, int>>>> rows;
+    size_t ncol = 1; // posterior columns
+    if (fDiagGroups.empty())
+        for (auto &q : all) rows.push_back({q.name, {{&q, 0}}});
+    else
+        for (auto &g : fDiagGroups)
+        {
+            vector<pair<const Quantity *, int>> members;
+            for (size_t j = 0; j < g.second.size(); j++)
+                for (auto &q : all)
+                    if (q.name == g.second[j]) members.push_back({&q, int(j)});
+            if (members.empty()) continue;
+            rows.push_back({g.first, members});
+            ncol = std::max(ncol, g.second.size());
+        }
+    if (rows.empty()) return nullptr;
+
+    // colours of the quantities of a row: dark (trace, axis, histogram line) and light (burn-in, histogram fill)
+    const vector<pair<int, int>> colors = {{TColor::GetColor("#1f5fbf"), TColor::GetColor("#b9d3f0")},
+                                           {TColor::GetColor("#d9480f"), TColor::GetColor("#f8c9a8")},
+                                           {TColor::GetColor("#2b8a3e"), TColor::GetColor("#b7e0c0")},
+                                           {TColor::GetColor("#862e9c"), TColor::GetColor("#dcc2e6")}};
+    // value and error with the precision of the error
+    auto fmt = [](double v, double sd) -> string {
+        int dec = sd > 0. ? std::max(0, 1 - int(std::floor(std::log10(sd)))) : 4;
+        return Form("%.*f #pm %.*f", dec, v, dec, sd);
+    };
+    auto fmt1 = [](double v, double sd) -> string {
+        int dec = sd > 0. ? std::max(0, 1 - int(std::floor(std::log10(sd)))) : 4;
+        return Form("%.*f", dec, v);
+    };
+
+    if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
+    const int nrows   = rows.size();
+    const int width   = 1350;
+    const int height  = std::min(std::max(190 * nrows + 30, 420), 1000);
+    auto *c           = new TCanvas(name, title, width, height);
+    const double rowh = (1. - 30. / height) / nrows; // fraction of the canvas per row, 30 px more for the step axis
+    const double xsplit = 0.56;                      // traces | posteriors
+    const double axis_px = 58.;                      // width taken by one vertical axis
+
+    for (int k = 0; k < nrows; k++)
+    {
+        const auto &members = rows[k].second;
+        const bool last     = (k == nrows - 1);
+        double y1 = last ? 0. : 1. - (k + 1) * rowh, y2 = 1. - k * rowh;
+        double padpx   = (y2 - y1) * height;
+        double tmargin = 22. / padpx, bmargin = last ? 35. / padpx : 6. / padpx;
+        double tsize   = 12. / padpx; // text size: ~12 px whatever the number of rows
+
+        // ---- traces: one frame in [0, 1], each quantity mapped on it with its own axis (left, right, left, ...)
+        c->cd();
+        auto *pt = new TPad(Form("%s_trace%d", name, k), "", 0., y1, xsplit, y2);
+        double padw  = xsplit * width;
+        int nleft    = (ncol + 1) / 2, nright = ncol / 2; // same frame in every row: the steps line up
+        double lmarg = (nleft * axis_px + 6.) / padw, rmarg = (std::max(nright * axis_px, 22.) + 8.) / padw;
+        pt->SetLeftMargin(lmarg);
+        pt->SetRightMargin(rmarg);
+        pt->SetTopMargin(tmargin);
+        pt->SetBottomMargin(bmargin);
+        pt->Draw();
+        pt->cd();
+        TH1F *frame = pt->DrawFrame(0., 0., nsteps, 1.);
+        frame->GetXaxis()->SetTitle(last ? "MCMC step" : "");
+        frame->GetXaxis()->SetLabelSize(last ? tsize : 0.);
+        frame->GetXaxis()->SetTitleSize(tsize);
+        frame->GetYaxis()->SetLabelSize(0.);
+        frame->GetYaxis()->SetTickLength(0.);
+
+        // user x of a pad NDC x (for the axes outside the frame)
+        auto xuser = [&](double xndc) { return (xndc - lmarg) / (1. - lmarg - rmarg) * nsteps; };
+        for (auto &mem : members)
+        {
+            const Quantity &q = *mem.first;
+            const int m       = mem.second;
+            int dark = colors[m % colors.size()].first, light = colors[m % colors.size()].second;
+            double lo = *std::min_element(q.vals.begin(), q.vals.end());
+            double hi = *std::max_element(q.vals.begin(), q.vals.end());
+            double d  = hi - lo;
+            if (d <= 0.) d = std::max(std::fabs(lo) * 1e-3, 1e-9);
+            lo -= 0.05 * d;
+            hi += 0.05 * d;
+            // own band of the frame (role order from the top), slightly overlapping the next one
+            const double band_h = 1. / ncol, gap = 0.08 * band_h;
+            const double b_hi = 1. - m * band_h, b_lo = b_hi - band_h + gap;
+            vector<double> y(q.vals.size());
+            for (size_t t = 0; t < y.size(); t++) y[t] = b_lo + (b_hi - b_lo) * (q.vals[t] - lo) / (hi - lo);
+
+            // burn-in (light) and kept chain (dark)
+            long split = std::lower_bound(q.steps.begin(), q.steps.end(), double(fSettings.burn_in)) - q.steps.begin();
+            if (split > 0)
+            {
+                int nb   = std::min<long>(split + 1, q.steps.size()); // joins the kept chain
+                auto *gb = new TGraph(nb, q.steps.data(), y.data());
+                gb->SetLineColor(light);
+                gb->SetBit(kCanDelete);
+                gb->Draw("L");
+            }
+            if (split < (long)q.steps.size())
+            {
+                auto *gp = new TGraph(q.steps.size() - split, q.steps.data() + split, y.data() + split);
+                gp->SetLineColor(dark);
+                gp->SetBit(kCanDelete);
+                gp->Draw("L");
+            }
+
+            // axis: m = 0, 2, ... on the left, m = 1, 3, ... on the right, the next ones further out
+            bool left  = (m % 2 == 0);
+            int slot   = m / 2;
+            double xn  = left ? lmarg - slot * axis_px / padw : 1. - rmarg + slot * axis_px / padw;
+            double xa  = xuser(xn);
+            // round tick values (TGaxis does not find them when the range is small compared with the values):
+            // axis drawn from the first to the last round value inside [lo, hi], without optimisation
+            double bl = 0., bh = 0., bw = 0.;
+            int nb    = 0;
+            THLimitsFinder::Optimize(lo, hi, ncol > 1 ? 4 : 5, bl, bh, nb, bw, "");
+            TGaxis *axis = nullptr;
+            if (bw > 0.)
+            {
+                double first = std::ceil(lo / bw - 1e-9) * bw, last = std::floor(hi / bw + 1e-9) * bw;
+                int nt       = int(std::lround((last - first) / bw));
+                if (nt >= 1)
+                {
+                    auto ymap = [&](double v) { return b_lo + (b_hi - b_lo) * (v - lo) / (hi - lo); };
+                    axis = new TGaxis(xa, ymap(first), xa, ymap(last), first, last, nt + 500, left ? "N" : "+LN");
+                }
+            }
+            if (axis == nullptr) axis = new TGaxis(xa, b_lo, xa, b_hi, lo, hi, 504, left ? "" : "+L");
+            axis->SetLineColor(dark);
+            axis->SetLabelColor(dark);
+            axis->SetLabelSize(tsize);
+            axis->SetLabelFont(42);
+            axis->SetLabelOffset(0.008);
+            axis->SetTickSize(0.015);
+            axis->SetMaxDigits(6);
+            axis->SetBit(kCanDelete);
+            axis->Draw();
+        }
+        if (fSettings.burn_in > 0)
+        {
+            auto *l = new TLine(fSettings.burn_in, 0., fSettings.burn_in, 1.);
+            l->SetLineStyle(2);
+            l->SetLineColor(kGray + 2);
+            l->SetBit(kCanDelete);
+            l->Draw();
+        }
+        // title and colour legend above the frame
+        string head = "#bf{" + rows[k].first + "}";
+        for (auto &mem : members)
+            head += Form("   #color[%d]{%s}", colors[mem.second % colors.size()].first, mem.first->name.c_str());
+        auto *lab = new TLatex(lmarg, 1. - 0.75 * tmargin, head.c_str());
+        lab->SetNDC();
+        lab->SetTextSize(tsize * 1.05);
+        lab->SetTextFont(42);
+        lab->SetBit(kCanDelete);
+        lab->Draw();
+
+        // ---- posteriors, one column per quantity
+        double colw = (1. - xsplit) / ncol;
+        for (auto &mem : members)
+        {
+            const Quantity &q = *mem.first;
+            const int m       = mem.second;
+            int dark = colors[m % colors.size()].first, light = colors[m % colors.size()].second;
+            // histogram range: 0.5% - 99.5% quantiles (a few outliers would squeeze it)
+            auto vw     = q.vw;
+            double pmin = Quantile(vw, 0.005), pmax = Quantile(vw, 0.995);
+            double d = pmax - pmin;
+            if (d <= 0.) d = std::max(std::fabs(pmin) * 1e-3, 1e-9);
+            pmin -= 0.05 * d;
+            pmax += 0.05 * d;
+
+            c->cd();
+            auto *ph = new TPad(Form("%s_post%d_%d", name, k, m), "", xsplit + m * colw, y1, xsplit + (m + 1) * colw, y2);
+            double ptop  = 34. / padpx; // two lines of text
+            double psize = 12. / std::min(padpx, colw * width); // ROOT text sizes are fractions of the smaller side
+            ph->SetTopMargin(ptop);
+            ph->SetBottomMargin(std::max(bmargin, 24. / padpx)); // every posterior shows its axis
+            ph->SetLeftMargin(0.13);  // room for the first label
+            ph->SetRightMargin(0.11); // room for the last label and the x10^n of the axis
+            ph->Draw();
+            ph->cd();
+            auto *h = new TH1D(Form("%s_h%d_%d", name, k, m), "", 50, pmin, pmax);
+            h->SetDirectory(nullptr);
+            h->SetStats(false);
+            for (auto &p : q.vw) h->Fill(p.first, p.second);
+            h->SetLineColor(dark);
+            h->SetFillColor(light);
+            h->SetFillStyle(1001);
+            h->GetXaxis()->SetLabelSize(psize);
+            h->GetXaxis()->SetLabelColor(dark);
+            h->GetXaxis()->SetAxisColor(dark);
+            h->GetXaxis()->SetNdivisions(504);
+            h->GetXaxis()->SetLabelOffset(0.01);
+            h->GetYaxis()->SetLabelSize(0.);
+            h->GetYaxis()->SetTickLength(0.);
+            h->SetBit(kCanDelete);
+            h->Draw("hist");
+            double ymax = h->GetMaximum();
+            auto vline  = [&](double x, int style) {
+                auto *l = new TLine(x, 0., x, ymax);
+                l->SetLineColor(kBlack);
+                l->SetLineStyle(style);
+                l->SetLineWidth(2);
+                l->SetBit(kCanDelete);
+                l->Draw();
+            };
+            vline(q.s.mean, 1);
+            vline(q.s.lo, 2);
+            vline(q.s.hi, 2);
+            auto *t1 = new TLatex(0.13, 1. - 0.42 * ptop, Form("#color[%d]{#bf{%s}}  %s", dark, q.name.c_str(),
+                                                               fmt(q.s.mean, q.s.sd).c_str()));
+            auto *t2 = new TLatex(0.13, 1. - 0.88 * ptop, Form("[%s, %s] (%.4g%%)", fmt1(q.s.lo, q.s.sd).c_str(),
+                                                               fmt1(q.s.hi, q.s.sd).c_str(), 100. * fSettings.cl));
+            for (auto *t : {t1, t2})
+            {
+                t->SetNDC();
+                t->SetTextSize(psize);
+                t->SetTextFont(42);
+                t->SetBit(kCanDelete);
+                t->Draw();
+            }
+        }
+    }
+    c->cd();
+    c->Update();
+    return c;
 }
 
 CXPosteriorSummary CXBayesianFitter::GetSummary(size_t i) const

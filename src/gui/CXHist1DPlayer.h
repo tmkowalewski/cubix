@@ -41,6 +41,7 @@
 #include "TGNumberEntry.h"
 #include "TObject.h"
 
+#include <memory>
 
 using namespace std;
 
@@ -58,6 +59,8 @@ class CXFit;
 class CXBgdFit;
 class CXWorkspace;
 class TGLabel;
+class CXBayesianFitter;
+class TGTextButton;
 
 class CXHist1DPlayer : public TGVerticalFrame
 {
@@ -122,6 +125,9 @@ class CXHist1DPlayer : public TGVerticalFrame
 
     TGListBox*                        fFitResultsBox = nullptr;
     TGLabel*                          fSuiteLabel    = nullptr;
+    TGTextButton*                     fMCMCButton    = nullptr;
+    std::shared_ptr<CXBayesianFitter> fLastBayes;      //! sampler of the last fit, if Bayesian
+    TString                           fLastBayesTitle; //!
 
     CXFit*    fCurrentFit    = nullptr;
     CXBgdFit* fCurrentBgdFit = nullptr;
@@ -173,6 +179,10 @@ class CXHist1DPlayer : public TGVerticalFrame
 
     void SaveFit();
 
+    //! Keeps the sampler of the last fit (nullptr: the last fit was not Bayesian) for ShowMCMCPlots()
+    void SetLastBayesianFit(std::shared_ptr<CXBayesianFitter> fitter, const TString& title);
+    //! Trace (caterpillar) plots and posteriors of the last Bayesian fit
+    void ShowMCMCPlots();
 
     //! Current state of the peak fit options
     CXFitSettings       GetFitSettings();

@@ -31,6 +31,22 @@ The **Fitting Method** section (formerly *Minimizer*) holds:
 - **Band:** the central credible interval of the posterior curves at each energy.
 - A line in the terminal gives the number of steps, the acceptance rate and the time, e.g. `Bayesian fit: 20000 MCMC steps (2000 burn-in), acceptance 28%, 5.9 s (Poisson likelihood)`. An acceptance between about 15 % and 50 % is healthy.
 
+### MCMC plots
+
+**Show MCMC plots** (Fit results section, below *Save fit result*) opens a window with the chain of the last fit, when it was Bayesian; the button is greyed out otherwise. It has one row per peak, with three quantities: the centroid (`Position_i`, blue), the width (`FWHM_i`, orange) and the area (green). A background fit has a single row with the background area.
+- A fixed width is not shown. With **Linked** FWHM only peak 0's width is sampled, so the other peaks have no width; their area stays green, in the third column.
+- Not shown, although they are sampled and enter the results: the background parameters (`BkgConst`, `BkgSlope`, `BkgExp`), the heights, the tails (`LeftTail_i`, `RightTail_i`) and the step amplitudes (`AmplitudeStep_i`). Developers choose the rows with `SetDiagnosticsGroups`.
+
+Each row has:
+- **Left, trace (caterpillar) plots:** the value at each MCMC step of the row's quantities, on one graph, each in its own horizontal band (centroid on top, then width, then area). Each quantity has its own vertical axis in its colour, spanning its band: the first on the left, the second on the right, the third further left. The title above the graph doubles as the colour legend. The burn-in is drawn in a light shade, left of the dashed line; the step axis is the same in every row. A healthy chain looks like stationary noise around a constant level, with no drift and no long flat stretches.
+- **Right, one posterior histogram per quantity**, in its colour: solid black line at the mean, dashed lines at the interval bounds. Above it: mean ± sd and the credible interval. The histogram spans the 0.5 % to 99.5 % quantiles, so that a few outliers do not squeeze it.
+
+Signs of trouble:
+- A trace stuck against one value, or wandering slowly instead of looking like noise. Example: a seed with no peak behind it, whose centroid ends at the edge of its range (± FWHM around the seed) and whose area is negative.
+- A flat posterior filling the whole allowed range: the data do not constrain that quantity, and the result is just the range.
+
+The window shows the last fit only; a new fit (of either method) replaces it.
+
 ### Background fit
 
 The Bayesian background fit uses the counts of the background windows only, with a binned Poisson likelihood.
@@ -107,6 +123,8 @@ CXBand band = b.GetBand(f, xmin, xmax, 300);   // credible band of the curve (or
 TGraph *poly = CXBayesianFitter::MakeBandGraph(band);   // filled polygon to draw with "F"
 ```
 
+- `AddDerivedQuantity(name, g)` is `GetSummary(g)` that also keeps the values of `g` for the diagnostics.
+- `DrawDiagnostics(name, title)` draws the traces and posteriors in a new `TCanvas`. `SetDiagnosticsGroups({{"Peak 0", {"Position_0", "FWHM_0", "Area (peak 0)"}}, ...})` puts quantities on one row (one graph, one axis per quantity). Without groups, each free parameter and derived quantity gets its own row.
 - `GetSamples()` and `GetWeights()` give the chain after burn-in. Each distinct point comes with the number of steps the chain stayed on it.
 - `GetBestPoint()` is the highest-posterior point visited.
 - `CXBayesianFitter::GetBand(const TFitResult&, TF1*, ...)` gives the frequentist band of a minimizer fit in the same `CXBand` form.

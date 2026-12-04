@@ -471,6 +471,17 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     fGroupFrame->AddFrame(fHorizontalFrame,
                           new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
 
+    fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
+    fMCMCButton      = new TGTextButton(fHorizontalFrame, "Show MCMC plots");
+    fMCMCButton->SetToolTipText("Last Bayesian fit, in a new window: trace (caterpillar) plot and posterior of the\n"
+                                "centroid, FWHM and area of each peak (background fit: the background area)");
+    fMCMCButton->Connect("Clicked()", "CXHist1DPlayer", this, "ShowMCMCPlots()");
+    fMCMCButton->SetEnabled(kFALSE);
+    fHorizontalFrame->AddFrame(fMCMCButton, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 20, 20, 0, 0));
+    fGroupFrame->AddFrame(fHorizontalFrame,
+                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 0, 5));
+
+
     fFitResultsBox = new TGListBox(fGroupFrame);
     fFitResultsBox->GetContainer()->RemoveInput(kButtonReleaseMask | kButtonMotionMask);
     fGroupFrame->AddFrame(fFitResultsBox, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY, -10, -10, 0, 0));
@@ -1081,6 +1092,24 @@ void CXHist1DPlayer::UpdateMinimizer()
         fAlgorithm->AddEntry("Genetic", 0);
         fAlgorithm->Select(0);
     }
+}
+
+void CXHist1DPlayer::SetLastBayesianFit(std::shared_ptr<CXBayesianFitter> fitter, const TString& title)
+{
+    fLastBayes      = (fitter && fitter->HasResult()) ? fitter : nullptr;
+    fLastBayesTitle = title;
+    if (fMCMCButton) fMCMCButton->SetEnabled(fLastBayes != nullptr);
+}
+
+void CXHist1DPlayer::ShowMCMCPlots()
+{
+    if (!fLastBayes)
+    {
+        gbash_color->WarningMessage("The last fit was not a Bayesian fit: no MCMC chain to show");
+        return;
+    }
+    TCanvas* c = fLastBayes->DrawDiagnostics("cx_mcmc", Form("MCMC: %s", fLastBayesTitle.Data()));
+    if (!c) gbash_color->WarningMessage("No free parameter to show");
 }
 
 void CXHist1DPlayer::SaveFit()

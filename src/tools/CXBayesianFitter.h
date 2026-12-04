@@ -37,6 +37,7 @@ class TF1;
 class TH1;
 class TGraph;
 class TFitResult;
+class TCanvas;
 template <class Element> class TMatrixTSym;
 
 /// Summary of a one-dimensional posterior distribution
@@ -93,6 +94,11 @@ class CXBayesianFitter
     double fAcceptance = 0.;
     double fNLLMin     = 0.;
     std::vector<double> fBestPoint; ///< sampled point with the highest posterior
+    std::vector<int> fTraceSteps;                  ///< full chain, burn-in included: step at which each point became current
+    std::vector<std::vector<double>> fTracePoints; ///< ... and the point (full vector)
+    std::vector<std::string> fDerivedNames;        ///< derived quantities kept for the diagnostics
+    std::vector<std::vector<double>> fDerivedValues; ///< ... and their value at each distinct sample
+    std::vector<std::pair<std::string, std::vector<std::string>>> fDiagGroups; ///< rows of DrawDiagnostics, empty: all
     std::string fError;
 
     void ResetResults();
@@ -153,6 +159,10 @@ class CXBayesianFitter
     CXPosteriorSummary GetSummary(const std::function<double(const double *)> &g) const;
     std::vector<double> GetMeans() const;
     std::vector<double> GetStdDevs() const;
+    /// Posterior of a derived quantity, also kept (by value, per sample) for DrawDiagnostics()
+    CXPosteriorSummary AddDerivedQuantity(const std::string &name, const std::function<double(const double *)> &g);
+    const std::string &GetParameterName(size_t i) const { return fNames.at(i); }
+    bool IsFixed(size_t i) const { return fFixed.at(i); }
     /// Posterior covariance (full npar x npar, row major)
     std::vector<double> GetCovariance() const;
     /// Writes the posterior means and standard deviations in the TF1
@@ -163,6 +173,18 @@ class CXBayesianFitter
     CXBand GetBand(const CurveFunction &y, double xmin, double xmax, int n = 200, int max_draws = 1000) const;
     CXBand GetBand(TF1 *f, double xmin, double xmax, int n = 200, int max_draws = 1000) const;
 
+    /// Rows of DrawDiagnostics: a title and the parameters / derived quantities shown together, by name (fixed
+    /// parameters are skipped). Empty: one row per free parameter, then per derived quantity.
+    void SetDiagnosticsGroups(const std::vector<std::pair<std::string, std::vector<std::string>>> &groups)
+    {
+        fDiagGroups = groups;
+    }
+    /// MCMC diagnostics in a new canvas (owned by ROOT, closed by the user). One row per group:
+    ///  - left: the traces of the chain (caterpillar plots) of the group's quantities on one graph, each in its own
+    ///    colour with its own vertical axis of the same colour; burn-in in a light shade, before the dashed line;
+    ///  - right: the posterior histogram of each quantity (same colour), with its mean and central credible interval.
+    /// nullptr without result.
+    TCanvas *DrawDiagnostics(const char *name = "cx_mcmc", const char *title = "MCMC diagnostics") const;
 
     // ---- tools usable without sampling
     /// Weighted quantile of values
