@@ -44,6 +44,7 @@ class TH1;
 class TF1;
 class CXArrow;
 class CXWorkspace;
+class TGraph;
 
 class CXBgdFit : public TObject
 {
@@ -55,6 +56,7 @@ private:
     TH1         *fHistogram         = nullptr;
 
     TF1         *fBackFunction      = nullptr;
+    TGraph      *fBand              = nullptr; ///< confidence / credible band of the background
 
     std::vector<Double_t> fBackgd;
 

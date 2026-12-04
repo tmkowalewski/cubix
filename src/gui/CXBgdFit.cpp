@@ -44,11 +44,14 @@
 #include "TFitResultPtr.h"
 #include "TFitResult.h"
 #include "Math/MinimizerOptions.h"
+#include "TGraph.h"
+#include "TStopwatch.h"
 
 #include "CXHist1DPlayer.h"
 #include "CXArrow.h"
 #include "CXMainWindow.h"
 #include "CXBashColor.h"
+#include "CXBayesianFitter.h"
 #include "CXWSManager.h"
 
 using namespace std;
@@ -71,6 +74,7 @@ CXBgdFit::~CXBgdFit()
     delete fListOfArrows;
 
     delete fBackFunction;
+    delete fBand;
 }
 
 void CXBgdFit::AddArrow(Double_t Energy)
@@ -142,6 +146,7 @@ void CXBgdFit::Clear(TVirtualPad *pad)
         TList *list = pad->GetListOfPrimitives();
 
         list->Remove(fBackFunction);
+        list->Remove(fBand);
 
         for(int i=0 ; i<fListOfArrows->GetEntries() ; i++) {
             auto *arr = dynamic_cast<CXArrow*>(fListOfArrows->At(i));
@@ -238,6 +243,29 @@ void CXBgdFit::Fit()
         return;
     }
 
+    // Bayesian method: posterior of the background parameters from the counts of the background windows
+    // (binned Poisson likelihood), started from the minimizer result
+    CXBayesianFitter bayes;
+    bool bayes_ok = false;
+    if(fPlayer->IsBayesian()) {
+        auto &st = bayes.GetSettings();
+        st.steps = fPlayer->GetMCMCSteps();
+        st.burn_in = fPlayer->GetMCMCBurnIn();
+        st.cl = fPlayer->GetBandCL();
+        st.print_level = fPlayer->GetPrintLevel();
+        std::vector<std::pair<double,double>> windows;
+        for(size_t i=0; i+1<fBackgd.size() ; i+=2) windows.emplace_back(fBackgd.at(i), fBackgd.at(i+1));
+        TStopwatch watch;
+        if(bayes.SetupHistogramFit(fHistogram, fBackFunction, windows, true, false, r.Get()) && bayes.Run()) {
+            bayes.UpdateTF1(fBackFunction);
+            bayes_ok = true;
+            gbash_color->InfoMessage(Form("Bayesian background fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s",
+                                          st.steps, st.burn_in, 100.*bayes.GetAcceptanceRate(), watch.RealTime()));
+        }
+        else
+            gbash_color->WarningMessage(Form("Bayesian fit failed (%s): minimizer result kept", bayes.GetError().c_str()));
+    }
+
     text << "Fit results :";
     cout<<text.str()<<endl;fPlayer->PrintInListBox(text.str(),kPrint);text.str("");
     text << "Status: ";
@@ -261,6 +289,23 @@ void CXBgdFit::Fit()
     double CorrArea = Area-BgdArea;
     double CorrAreaErr  = sqrt(4*Area + 4*BgdArea);
 
+    // Bayesian: posterior of the background area under the peak, the peak area error adds the counting error
+    CXPosteriorSummary bgd_post;
+    if(bayes_ok) {
+        TF1 *f = fBackFunction;
+        double width = fHistogram->GetBinWidth(1);
+        bgd_post = bayes.GetSummary([f, bgdLow, bgdHigh, width](const double *p) {
+            f->SetParameters(p);
+            return f->Integral(bgdLow, bgdHigh, 1e-6) / width;
+        });
+        bayes.UpdateTF1(fBackFunction); // the integrals changed the parameters
+        if(bgd_post.valid) {
+            BgdArea = bgd_post.mean;
+            CorrArea = Area - BgdArea;
+            CorrAreaErr = sqrt(Area + bgd_post.sd*bgd_post.sd);
+        }
+    }
+
     double Mean = fHistogram->GetXaxis()->GetBinCenter(fHistogram->GetMaximumBin());
 
     Double_t Area_eff = 0.;
@@ -278,12 +323,17 @@ void CXBgdFit::Fit()
     fPlayer->PrintInListBox(text.str(),kInfo);
     text.str("");
 
-    text<<left<<setw(11)<<"Bgd Area"<<": "<<setprecision(7)<<setw(10)<<BgdArea<<" ("<<setprecision(7)<<setw(10)<<sqrt(BgdArea)<<")";
+    if(bgd_post.valid) {
+        text<<left<<setw(11)<<"Bgd Area"<<": "<<setprecision(7)<<setw(10)<<BgdArea<<" ("<<setprecision(7)<<setw(10)<<bgd_post.sd<<")"
+            <<" ["<<bgd_post.lo<<", "<<bgd_post.hi<<"]";
+    }
+    else
+        text<<left<<setw(11)<<"Bgd Area"<<": "<<setprecision(7)<<setw(10)<<BgdArea<<" ("<<setprecision(7)<<setw(10)<<sqrt(BgdArea)<<")";
     cout<<text.str()<<endl;
     fPlayer->PrintInListBox(text.str(),kInfo);
     text.str("");
 
-    text<<left<<setw(11)<<"Peak Area"<<": "<<setprecision(7)<<setw(10)<<CorrArea<<" ("<<setprecision(7)<<setw(10)<<sqrt(CorrArea)<<")";
+    text<<left<<setw(11)<<"Peak Area"<<": "<<setprecision(7)<<setw(10)<<CorrArea<<" ("<<setprecision(7)<<setw(10)<<(bgd_post.valid ? CorrAreaErr : sqrt(CorrArea))<<")";
     cout<<text.str()<<endl;
     fPlayer->PrintInListBox(text.str(),kInfo);
     text.str("");
@@ -307,6 +357,22 @@ void CXBgdFit::Fit()
         cout<<text.str()<<endl;
         fPlayer->PrintInListBox(text.str(),kInfo);
         text.str("");
+    }
+
+    // band of the background: posterior curves (Bayesian), or covariance propagation (minimizer)
+    delete fBand;
+    fBand = nullptr;
+    if(fPlayer->ShowBand()) {
+        CXBand band = bayes_ok ? bayes.GetBand(fBackFunction, fBackgd.front(), fBackgd.back(), 300, 500)
+                               : CXBayesianFitter::GetBand(*r, fBackFunction, fBackgd.front(), fBackgd.back(), 300, fPlayer->GetBandCL());
+        fBand = CXBayesianFitter::MakeBandGraph(band, "BgdBand");
+        if(fBand) {
+            fBand->SetFillColor(kRed);
+            fBand->SetFillStyle(3001); // stipple: works without transparency (X11) and keeps the data visible
+            fBand->SetLineColor(kRed);
+            fBand->SetBit(kCannotPick);
+            fBand->Draw("F");
+        }
     }
 
     fBackFunction->Draw("same");

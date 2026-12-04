@@ -126,6 +126,16 @@ else ()
     SET(HAS_MATHMORE OFF)
 endif()
 
+unset(HAS_ROOSTATS CACHE)
+EXECUTE_PROCESS(COMMAND root-config --has-roofit OUTPUT_VARIABLE HAS_ROOFIT OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(${HAS_ROOFIT} STREQUAL "yes" AND TARGET ROOT::RooStats)
+    MESSAGE(STATUS "RooStats has been found: Bayesian fits available")
+    SET(HAS_ROOSTATS On)
+else()
+    print(WARNING "Cubix compiled without RooStats, Bayesian fits will not be available !")
+    SET(HAS_ROOSTATS OFF)
+endif()
+
 unset(HAS_COCOA CACHE)
 execute_process(COMMAND root-config --has-cocoa OUTPUT_VARIABLE HAS_COCOA OUTPUT_STRIP_TRAILING_WHITESPACE)
 

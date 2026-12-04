@@ -26,6 +26,7 @@
 /////////////////////////////
 
 #cmakedefine HAS_MATHMORE
+#cmakedefine HAS_ROOSTATS
 #cmakedefine USE_COCOA
 
 #endif

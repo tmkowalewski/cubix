@@ -37,6 +37,12 @@ struct CXFitSettings
     std::string minimizer;
     std::string algorithm;
     double tolerance = 0.;
+    // fitting method: "frequentist" (minimizer only) or "bayesian" (minimizer, then MCMC sampling of the posterior)
+    std::string method = "frequentist";
+    int mcmc_steps     = 20000;
+    int mcmc_burn_in   = 2000;
+    double cl          = 0.6827; ///< confidence / credibility level of the band and intervals
+    bool show_band     = true;
 };
 
 /// Result for one peak of a fit
@@ -51,6 +57,9 @@ struct CXPeakResult
     double left_tail = 0., right_tail = 0.;
     double area = 0., area_err = 0.;
     double area_eff = 0., area_eff_err = 0.;   ///< efficiency corrected (0 when no efficiency in the workspace)
+    /// Bayesian fit: central credible intervals (settings.cl) of the centroid and area; lo == hi: none
+    double centroid_lo = 0., centroid_hi = 0.;
+    double area_lo = 0., area_hi = 0.;
 };
 
 /// Full description of one fit of the 1D peak fitter

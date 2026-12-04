@@ -34,13 +34,13 @@
 #ifndef CXHist1DPlayer_H
 #define CXHist1DPlayer_H
 
+#include "CXAnalysisSuite.h"
 #include "RQ_OBJECT.h"
 #include "TGComboBox.h"
 #include "TGFrame.h"
 #include "TGNumberEntry.h"
 #include "TObject.h"
 
-#include "CXAnalysisSuite.h"
 
 using namespace std;
 
@@ -98,6 +98,12 @@ class CXHist1DPlayer : public TGVerticalFrame
     TGNumberEntry* fTolenrance = nullptr;
     TGNumberEntry* fPrintLevel = nullptr;
 
+    TGComboBox*    fMethod     = nullptr; ///< 0: frequentist (minimizer), 1: Bayesian (minimizer + MCMC)
+    TGNumberEntry* fMCMCSteps  = nullptr;
+    TGNumberEntry* fMCMCBurnIn = nullptr;
+    TGCheckButton* fShowBand   = nullptr;
+    TGNumberEntry* fBandCL     = nullptr; ///< percent
+
     TList* fListOfFitObjects      = nullptr;
     TList* fListOfFitObjectsSaved = nullptr;
     TList* fListOfBgdFitObjects   = nullptr;
@@ -114,8 +120,8 @@ class CXHist1DPlayer : public TGVerticalFrame
     TF1*   fResidue             = nullptr;
     TList* fListOfPeakFunctions = nullptr;
 
-    TGListBox* fFitResultsBox = nullptr;
-    TGLabel*   fSuiteLabel    = nullptr;
+    TGListBox*                        fFitResultsBox = nullptr;
+    TGLabel*                          fSuiteLabel    = nullptr;
 
     CXFit*    fCurrentFit    = nullptr;
     CXBgdFit* fCurrentBgdFit = nullptr;
@@ -157,18 +163,27 @@ class CXHist1DPlayer : public TGVerticalFrame
     Double_t    GetTolerance() { return fTolenrance->GetNumber(); }
     Int_t       GetPrintLevel() { return fPrintLevel->GetNumber(); }
 
+    void     UpdateMethod(); ///< enables the MCMC options of the Bayesian method
+    Bool_t   IsBayesian();
+    Int_t    GetMCMCSteps();
+    Int_t    GetMCMCBurnIn();
+    Bool_t   ShowBand();
+    //! confidence / credibility level of the band and of the Bayesian intervals (fraction)
+    Double_t GetBandCL();
+
     void SaveFit();
 
+
     //! Current state of the peak fit options
-    CXFitSettings GetFitSettings();
+    CXFitSettings       GetFitSettings();
     //! Sets the peak fit options (used to redo a fit saved in an analysis suite)
-    void ApplyFitSettings(const CXFitSettings& settings);
+    void                ApplyFitSettings(const CXFitSettings& settings);
     //! Recreates a fit from its record on hist (drawn in pad) and fits it
-    void RestoreFit(TH1* hist, TVirtualPad* pad, const CXFitRecord& record);
+    void                RestoreFit(TH1* hist, TVirtualPad* pad, const CXFitRecord& record);
     //! Fits with a result drawn in pad
     std::vector<CXFit*> GetFitsOfPad(TVirtualPad* pad);
     //! Shows the name of the active analysis suite ("" = none)
-    void SetSuiteLabel(const TString& name);
+    void                SetSuiteLabel(const TString& name);
 
     ClassDef(CXHist1DPlayer, 0);
 };

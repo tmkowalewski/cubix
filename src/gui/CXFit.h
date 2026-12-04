@@ -47,6 +47,7 @@ class TH1;
 class TF1;
 class CXArrow;
 class CXWorkspace;
+class TGraph;
 
 class CXFit : public TObject
 {
@@ -60,6 +61,7 @@ class CXFit : public TObject
     TF1*   fFitFunction  = nullptr;
     TF1*   fBackFunction = nullptr;
     TF1*   fResidue      = nullptr;
+    TGraph* fBand        = nullptr; ///< confidence / credible band of the fit function
     TList* fListOfPeaks  = nullptr;
 
     std::vector<Double_t> fEnergies;
@@ -103,6 +105,7 @@ class CXFit : public TObject
     TF1*         GetFitFunction() { return fFitFunction; }
     TF1*         GetBackFunction() { return fBackFunction; }
     TList*       GetListOfPeaks() { return fListOfPeaks; }
+    TGraph*      GetBand() { return fBand; }
 
     //! Structured result of the last successful call to Fit()
     const CXFitRecord& GetRecord() const { return fRecord; }

@@ -19,11 +19,15 @@ file(GLOB headers ${CMAKE_CURRENT_SOURCE_DIR}/*.h)
 list(REMOVE_ITEM headers ${CMAKE_CURRENT_SOURCE_DIR}/LinkDef.h)
 
 include(GenerateROOTLibrary)
+set(TOOLS_ROOT_DEPS ROOT::Hist ROOT::Gui)
 if(HAS_MATHMORE)
-    GENERATE_ROOT_DICTIONARY(${PROJECT_NAME} LINKDEF LinkDef.h HEADERS ${headers} SOURCES ${sources} DEPENDENCIES cubix::CubixCore ROOT::Hist ROOT::Gui ROOT::MathMore tkn::tkphysics)
-else()
-    GENERATE_ROOT_DICTIONARY(${PROJECT_NAME} LINKDEF LinkDef.h HEADERS ${headers} SOURCES ${sources} DEPENDENCIES cubix::CubixCore ROOT::Hist ROOT::Gui tkn::tkphysics)
+    list(APPEND TOOLS_ROOT_DEPS ROOT::MathMore)
 endif()
+if(HAS_ROOSTATS)
+    # Bayesian fits (CXBayesianFitter)
+    list(APPEND TOOLS_ROOT_DEPS ROOT::RooStats ROOT::RooFit ROOT::RooFitCore)
+endif()
+GENERATE_ROOT_DICTIONARY(${PROJECT_NAME} LINKDEF LinkDef.h HEADERS ${headers} SOURCES ${sources} DEPENDENCIES cubix::CubixCore ${TOOLS_ROOT_DEPS} tkn::tkphysics)
 
 add_library(cubix::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 

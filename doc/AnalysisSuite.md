@@ -317,7 +317,7 @@ Clicking an item shows its details in the pane below the tree. The tree keeps it
 
 Right-click a fit for:
 
-- **Show and refit** (or double-click the fit): reopens the original histogram (or the snapshot if the file is gone), zooms to the fit range, restores every fitter setting and seed, and redoes the fit. Click **Save fit result** to replace the stored fit.
+- **Show and refit** (or double-click the fit): reopens the original histogram (or the snapshot if the file is gone), zooms to the fit range, restores every fitter setting and seed (the fitting method included: a Bayesian fit is redone as a Bayesian fit, see [BayesianFitting.md](BayesianFitting.md)), and redoes the fit. Click **Save fit result** to replace the stored fit.
 - **Use this fit for the transition energy**
 - **Peak type and assignment…**: change the type, and assign the fit to a transition or known line, reassign it, or unassign it (see [§7](#7-peak-types-and-known-lines)).
 - **Beam-excited (feeding) level…**: needed for cascade γ rays (see [§11](#11-energies-and-the-recoil--doppler-correction)).

@@ -35,6 +35,7 @@
 
 #include "CXArrow.h"
 #include "CXBashColor.h"
+#include "CXBayesianFitter.h"
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
 #include "CXWSManager.h"
@@ -42,6 +43,8 @@
 #include "TF1.h"
 #include "TFitResult.h"
 #include "TFitResultPtr.h"
+#include "TGraph.h"
+#include "TStopwatch.h"
 #include "TGButton.h"
 #include "TGNumberEntry.h"
 #include "TH1.h"
@@ -96,6 +99,7 @@ CXFit::~CXFit()
     delete fFitFunction;
     delete fBackFunction;
     delete fResidue;
+    delete fBand;
     delete fListOfPeaks;
 }
 
@@ -215,6 +219,7 @@ void CXFit::Clear(TVirtualPad* pad)
         list->Remove(fFitFunction);
         list->Remove(fBackFunction);
         list->Remove(fResidue);
+        list->Remove(fBand);
 
         for (int i = 0; i < fListOfPeaks->GetEntries(); i++) list->Remove(fListOfPeaks->At(i));
 
@@ -469,6 +474,34 @@ void CXFit::Fit()
         return;
     }
 
+    // Bayesian method: sample the posterior from the minimizer result (start point and proposal covariance),
+    // same likelihood as the minimizer (Poisson with the L option, else chi2), flat priors within the limits
+    TString         Opt = FitOpt;
+    Opt.ToUpper();
+    CXBayesianFitter bayes;
+    bool             bayes_ok = false;
+    if (fPlayer->IsBayesian())
+    {
+        auto& st          = bayes.GetSettings();
+        st.steps          = fPlayer->GetMCMCSteps();
+        st.burn_in        = fPlayer->GetMCMCBurnIn();
+        st.cl             = fPlayer->GetBandCL();
+        st.print_level    = fPlayer->GetPrintLevel();
+        bool poisson      = Opt.Contains("L");
+        bool integral     = Opt.Contains("I");
+        TStopwatch watch;
+        if (bayes.SetupHistogramFit(fHistogram, fFitFunction, {{fBackgd[0], fBackgd[1]}}, poisson, integral, r.Get()) &&
+            bayes.Run())
+        {
+            bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations
+            bayes_ok = true;
+            gbash_color->InfoMessage(Form("Bayesian fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s (%s likelihood)",
+                                          st.steps, st.burn_in, 100. * bayes.GetAcceptanceRate(), watch.RealTime(),
+                                          poisson ? "Poisson" : "chi2"));
+        } else
+            gbash_color->WarningMessage(Form("Bayesian fit failed (%s): minimizer result kept", bayes.GetError().c_str()));
+    }
+
     // structured copy of the fit, used by the analysis suites
     fRecord.range_min = fBackgd[0];
     fRecord.range_max = fBackgd[1];
@@ -479,8 +512,8 @@ void CXFit::Fit()
     fRecord.chi2      = r->Chi2();
     fRecord.ndf       = r->Ndf();
     fRecord.pvalue    = r->Prob();
-    fRecord.params.assign(r->GetParams(), r->GetParams() + NPars);
-    fRecord.param_errors.assign(r->GetErrors(), r->GetErrors() + NPars);
+    fRecord.params.assign(fFitFunction->GetParameters(), fFitFunction->GetParameters() + NPars);
+    fRecord.param_errors.assign(fFitFunction->GetParErrors(), fFitFunction->GetParErrors() + NPars);
     fRecord.settings = fPlayer->GetFitSettings();
     if (fWorkspace) fRecord.workspace = fWorkspace->GetName();
 
@@ -527,6 +560,14 @@ void CXFit::Fit()
         fPlayer->PrintInListBox(text.str(), kError);
     text.str("");
 
+    if (bayes_ok)
+    {
+        text << "Bayesian (posterior mean (sd) [" << setprecision(4) << 100. * bayes.GetSettings().cl << "% interval])";
+        cout << text.str() << endl;
+        fPlayer->PrintInListBox(text.str(), kPrint);
+        fsavedStream << text.str() << endl;
+        text.str("");
+    }
     text << "Chi2  = " << r->Chi2();
     cout << text.str() << endl;
     fPlayer->PrintInListBox(text.str(), kInfo);
@@ -556,8 +597,8 @@ void CXFit::Fit()
         TF1* peak = new TF1(
             Form("Peak%d", i), [this](double* x, double* p) -> double { return this->PeakFunction(x, p); }, fBackgd[0],
             fBackgd[1], NPars);
-        peak->SetParameters(r->GetParams());
-        peak->SetParErrors(r->GetErrors());
+        peak->SetParameters(fFitFunction->GetParameters());
+        peak->SetParErrors(fFitFunction->GetParErrors());
         peak->SetParameter(1, 1); // with backgroud
         peak->SetParameter(0, i);
         peak->SetNpx(1000);
@@ -618,6 +659,32 @@ void CXFit::Fit()
             Area_calc /
             area_gauss; // error with tail only rescaled to the proportion of the peak area relatively to the gaus area
 
+        // Bayesian: posterior of the area itself (all parameter correlations included), and of the centroid
+        CXPosteriorSummary area_post, mean_post;
+        if (bayes_ok)
+        {
+            const bool   useLT = fPlayer->fUseLT->GetState() == kButtonDown;
+            const bool   useRT = fPlayer->fUseRT->GetState() == kButtonDown;
+            const double width = fHistogram->GetBinWidth(1);
+            // linked FWHM / tails: the fixed parameters of the other peaks follow the first one
+            const int iF = 4 + (bindFWHM ? 0 : i) * 6 + 2, iL = 4 + (bindLT ? 0 : i) * 6 + 3, iR = 4 + (bindRT ? 0 : i) * 6 + 4;
+            const int iA = 4 + i * 6 + 0;
+            auto      tail = [sqrt2pi](double t) {
+                double T = TMath::Abs(t);
+                return exp(-0.5 * T * T) / T + sqrt2pi / 2 * std::erf(T / sqrt(2.));
+            };
+            area_post = bayes.GetSummary([=](const double* p) {
+                double tails = (useLT ? tail(p[iL]) : sqrt2pi / 2) + (useRT ? tail(p[iR]) : sqrt2pi / 2);
+                return tails * p[iA] * p[iF] / sqrt(8. * log(2.)) / width;
+            });
+            mean_post = bayes.GetSummary(4 + i * 6 + 1);
+            if (area_post.valid)
+            {
+                Area_calc         = area_post.mean;
+                Area_peak_calcErr = area_post.sd;
+            }
+        }
+
         Double_t Area_eff     = 0.;
         Double_t Area_eff_err = 0.;
         if (fWorkspace && fWorkspace->fEfficiencyFunction)
@@ -653,6 +720,7 @@ void CXFit::Fit()
 
         text << left << setw(11) << "Mean" << ": " << setprecision(7) << setw(10) << Mean << " (" << setprecision(7)
              << setw(10) << MeanErr << ")";
+        if (mean_post.valid) text << " [" << setprecision(7) << mean_post.lo << ", " << mean_post.hi << "]";
         cout << text.str() << endl;
         fsavedStream << text.str() << endl;
         fPlayer->PrintInListBox(text.str(), kInfo);
@@ -693,6 +761,7 @@ void CXFit::Fit()
 
         text << left << setw(11) << "Area" << ": " << setprecision(7) << setw(10) << Area_calc << " ("
              << setprecision(7) << setw(10) << Area_peak_calcErr << ")";
+        if (area_post.valid) text << " [" << setprecision(7) << area_post.lo << ", " << area_post.hi << "]";
         cout << text.str() << endl;
         fsavedStream << text.str() << endl;
         fPlayer->PrintInListBox(text.str(), kInfo);
@@ -715,6 +784,16 @@ void CXFit::Fit()
         res.area_err      = Area_peak_calcErr;
         res.area_eff      = Area_eff;
         res.area_eff_err  = Area_eff_err;
+        if (mean_post.valid)
+        {
+            res.centroid_lo = mean_post.lo;
+            res.centroid_hi = mean_post.hi;
+        }
+        if (area_post.valid)
+        {
+            res.area_lo = area_post.lo;
+            res.area_hi = area_post.hi;
+        }
         fRecord.peaks.push_back(res);
 
         if (Area_eff > 0.)
@@ -731,6 +810,24 @@ void CXFit::Fit()
     fsavedStream << endl;
 
     fHasResult = true;
+
+    // band of the fit function: posterior curves (Bayesian), or covariance propagation (minimizer)
+    delete fBand;
+    fBand = nullptr;
+    if (fPlayer->ShowBand())
+    {
+        CXBand band = bayes_ok ? bayes.GetBand(fFitFunction, fBackgd[0], fBackgd[1], 300, 500)
+                               : CXBayesianFitter::GetBand(*r, fFitFunction, fBackgd[0], fBackgd[1], 300, fPlayer->GetBandCL());
+        fBand = CXBayesianFitter::MakeBandGraph(band, "FitBand");
+        if (fBand)
+        {
+            fBand->SetFillColor(kRed);
+            fBand->SetFillStyle(3001); // stipple: works without transparency (X11) and keeps the data visible
+            fBand->SetLineColor(kRed);
+            fBand->SetBit(kCannotPick);
+            fBand->Draw("F");
+        }
+    }
 
     fFitFunction->Draw("same");
 

@@ -74,7 +74,12 @@ namespace
                     {"fit_options", s.fit_options},
                     {"minimizer", s.minimizer},
                     {"algorithm", s.algorithm},
-                    {"tolerance", s.tolerance}};
+                    {"tolerance", s.tolerance},
+                    {"method", s.method},
+                    {"mcmc_steps", s.mcmc_steps},
+                    {"mcmc_burn_in", s.mcmc_burn_in},
+                    {"cl", s.cl},
+                    {"show_band", s.show_band}};
     }
 
     void Get3(const json &j, const char *key, double *v)
@@ -108,6 +113,11 @@ namespace
         s.minimizer   = j.value("minimizer", s.minimizer);
         s.algorithm   = j.value("algorithm", s.algorithm);
         s.tolerance   = j.value("tolerance", s.tolerance);
+        s.method       = j.value("method", s.method);
+        s.mcmc_steps   = j.value("mcmc_steps", s.mcmc_steps);
+        s.mcmc_burn_in = j.value("mcmc_burn_in", s.mcmc_burn_in);
+        s.cl           = j.value("cl", s.cl);
+        s.show_band    = j.value("show_band", s.show_band);
         return s;
     }
 
@@ -128,7 +138,9 @@ namespace
                     {"area", p.area},
                     {"area_err", p.area_err},
                     {"area_eff", p.area_eff},
-                    {"area_eff_err", p.area_eff_err}};
+                    {"area_eff_err", p.area_eff_err},
+                    {"centroid_interval", {p.centroid_lo, p.centroid_hi}},
+                    {"area_interval", {p.area_lo, p.area_hi}}};
     }
 
     CXPeakResult PeakFromJSON(const json &j)
@@ -150,6 +162,15 @@ namespace
         p.area_err      = j.value("area_err", 0.);
         p.area_eff      = j.value("area_eff", 0.);
         p.area_eff_err  = j.value("area_eff_err", 0.);
+        auto get2 = [&j](const char *key, double &lo, double &hi) {
+            if (j.contains(key) && j[key].is_array() && j[key].size() == 2)
+            {
+                lo = j[key][0].get<double>();
+                hi = j[key][1].get<double>();
+            }
+        };
+        get2("centroid_interval", p.centroid_lo, p.centroid_hi);
+        get2("area_interval", p.area_lo, p.area_hi);
         return p;
     }
 

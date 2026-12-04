@@ -52,6 +52,7 @@
 
 #include "CXArrow.h"
 #include "CXBashColor.h"
+#include "CXBayesianFitter.h"
 #include "CXBgdFit.h"
 #include "CXDialogBox.h"
 #include "CXFit.h"
@@ -109,12 +110,25 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     fGroupFrame->AddFrame(fHorizontalFrame,
                           new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
 
-    /// Minimizer
+    /// Fitting method
 
-    fGroupFrame = new TGGroupFrame(MotherFrame, "Minimizer", kVerticalFrame);
+    fGroupFrame = new TGGroupFrame(MotherFrame, "Fitting Method", kVerticalFrame);
     fGroupFrame->SetTextColor(CXblue);
     fGroupFrame->SetTitlePos(TGGroupFrame::kLeft); // right aligned
     AddFrame(fGroupFrame, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, 3, 3, 0, 0));
+
+    fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
+    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Method"),
+                               new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 10, 10, 0, 0));
+    fMethod = new TGComboBox(fHorizontalFrame);
+    fMethod->Resize(200, 20);
+    fMethod->AddEntry("Frequentist (minimizer)", 0);
+    if (CXBayesianFitter::IsAvailable()) fMethod->AddEntry("Bayesian (minimizer + MCMC)", 1);
+    fMethod->Select(0, kFALSE);
+    fMethod->Connect("Selected(Int_t)", "CXHist1DPlayer", this, "UpdateMethod()");
+    fHorizontalFrame->AddFrame(fMethod, new TGLayoutHints(kLHintsCenterY | kLHintsExpandX, 10, 10, 0, 0));
+    fGroupFrame->AddFrame(fHorizontalFrame,
+                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
 
     fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
     fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Minimizer"),
@@ -179,6 +193,35 @@ CXHist1DPlayer::CXHist1DPlayer(const TGCompositeFrame* MotherFrame, UInt_t w, UI
     fHorizontalFrame->AddFrame(fFitOptions, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, 10, 10, 0, 0));
     fGroupFrame->AddFrame(fHorizontalFrame,
                           new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
+
+    // Bayesian method: Markov chain Monte Carlo (RooStats Metropolis-Hastings) started from the minimizer result
+    fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
+    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "MCMC steps"),
+                               new TGLayoutHints(kLHintsBottom | kLHintsLeft, 10, 10, 0, 0));
+    fMCMCSteps = new TGNumberEntry(fHorizontalFrame, 20000, 7, 0, TGNumberFormat::kNESInteger, TGNumberFormat::kNEAPositive);
+    fHorizontalFrame->AddFrame(fMCMCSteps, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 10, 10, 0, 0));
+    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Burn-in"),
+                               new TGLayoutHints(kLHintsBottom | kLHintsLeft, 10, 10, 0, 0));
+    fMCMCBurnIn = new TGNumberEntry(fHorizontalFrame, 2000, 6, 0, TGNumberFormat::kNESInteger, TGNumberFormat::kNEANonNegative);
+    fHorizontalFrame->AddFrame(fMCMCBurnIn, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 10, 10, 0, 0));
+    fGroupFrame->AddFrame(fHorizontalFrame,
+                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
+
+    fHorizontalFrame = new TGCompositeFrame(fGroupFrame, 60, 20, kHorizontalFrame);
+    fShowBand        = new TGCheckButton(fHorizontalFrame, "Confidence band");
+    fShowBand->SetToolTipText("Draw the band of the fitted curve:\n"
+                              "frequentist: linear propagation of the parameter covariance,\n"
+                              "Bayesian: central credible interval of the posterior curves");
+    fShowBand->SetState(kButtonDown);
+    fHorizontalFrame->AddFrame(fShowBand, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 10, 10, 0, 0));
+    fHorizontalFrame->AddFrame(new TGLabel(fHorizontalFrame, "Level (%)"),
+                               new TGLayoutHints(kLHintsBottom | kLHintsLeft, 10, 10, 0, 0));
+    fBandCL = new TGNumberEntry(fHorizontalFrame, 68.27, 6, 0, TGNumberFormat::kNESReal, TGNumberFormat::kNEAPositive,
+                                TGNumberFormat::kNELLimitMinMax, 1., 99.99);
+    fHorizontalFrame->AddFrame(fBandCL, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 10, 10, 0, 0));
+    fGroupFrame->AddFrame(fHorizontalFrame,
+                          new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 0));
+    UpdateMethod();
 
     /// Background Fit
     fGroupFrame = new TGGroupFrame(MotherFrame, "Background Fit", kVerticalFrame);
@@ -963,6 +1006,29 @@ void CXHist1DPlayer::PrintInListBox(TString mess, Int_t Type)
     fFitResultsBox->Layout();
 }
 
+void CXHist1DPlayer::UpdateMethod()
+{
+    // the minimizer stays in use with the Bayesian method: it gives the starting point and the proposal covariance
+    Bool_t bayes = IsBayesian();
+    fMCMCSteps->SetState(bayes);
+    fMCMCBurnIn->SetState(bayes);
+}
+
+Bool_t CXHist1DPlayer::IsBayesian()
+{ return fMethod && fMethod->GetSelected() == 1 && CXBayesianFitter::IsAvailable(); }
+
+Int_t CXHist1DPlayer::GetMCMCSteps()
+{ return fMCMCSteps ? (Int_t)fMCMCSteps->GetNumber() : 20000; }
+
+Int_t CXHist1DPlayer::GetMCMCBurnIn()
+{ return fMCMCBurnIn ? (Int_t)fMCMCBurnIn->GetNumber() : 2000; }
+
+Bool_t CXHist1DPlayer::ShowBand()
+{ return fShowBand && fShowBand->GetState() == kButtonDown; }
+
+Double_t CXHist1DPlayer::GetBandCL()
+{ return fBandCL ? fBandCL->GetNumber() / 100. : 0.6827; }
+
 void CXHist1DPlayer::UpdateMinimizer()
 {
     fAlgorithm->RemoveAll();
@@ -1122,6 +1188,11 @@ CXFitSettings CXHist1DPlayer::GetFitSettings()
     s.minimizer   = GetMinimizer();
     s.algorithm   = GetAlgorithm();
     s.tolerance   = GetTolerance();
+    s.method       = IsBayesian() ? "bayesian" : "frequentist";
+    s.mcmc_steps   = GetMCMCSteps();
+    s.mcmc_burn_in = GetMCMCBurnIn();
+    s.cl           = GetBandCL();
+    s.show_band    = ShowBand();
     return s;
 }
 
@@ -1153,6 +1224,12 @@ void CXHist1DPlayer::ApplyFitSettings(const CXFitSettings& s)
         fNE_RT[i]->SetNumber(s.rt[i]);
     }
     fFitOptions->SetText(s.fit_options.c_str());
+    fMethod->Select((s.method == "bayesian" && CXBayesianFitter::IsAvailable()) ? 1 : 0, kFALSE);
+    if (s.mcmc_steps > 0) fMCMCSteps->SetNumber(s.mcmc_steps);
+    if (s.mcmc_burn_in >= 0) fMCMCBurnIn->SetNumber(s.mcmc_burn_in);
+    if (s.cl > 0. && s.cl < 1.) fBandCL->SetNumber(100. * s.cl);
+    fShowBand->SetState(s.show_band ? kButtonDown : kButtonUp);
+    UpdateMethod();
     if (s.tolerance > 0.) fTolenrance->SetNumber(s.tolerance);
     if (!s.minimizer.empty())
         if (TGLBEntry* e = fMinimizer->FindEntry(s.minimizer.c_str()))
