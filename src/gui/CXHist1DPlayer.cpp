@@ -533,7 +533,7 @@ void CXHist1DPlayer::QueueFitJob(TObject* owner, std::function<void(const std::a
     {
         fJobs        = new FitJobs;
         fJobs->timer = new TTimer(50);
-        fJobs->timer->Connect("Timeout()", "CXHist1DPlayer", this, "CheckFitJobs()");
+        fJobs->timer->Connect("Timeout()", "CXHist1DPlayer", this, "FitJobsTimeout()");
     }
     fJobs->queue.push_back({owner, std::move(work), std::move(finish)});
     fJobs->StartNext();
@@ -563,6 +563,12 @@ void CXHist1DPlayer::CheckFitJobs()
     }
 }
 
+void CXHist1DPlayer::FitJobsTimeout()
+{
+    CheckFitJobs();
+    EmptyTrash(); // a cleared fit may have been kept alive for the job that just ended
+}
+
 void CXHist1DPlayer::StopFit()
 {
     if (!IsFitting())
@@ -590,14 +596,17 @@ void CXHist1DPlayer::CancelFits(TObject* owner)
         it = (it->owner == owner) ? fJobs->queue.erase(it) : it + 1;
     if (fJobs->active && fJobs->running.owner == owner)
     {
-        fJobs->stop = true;
-        if (fJobs->thread.joinable()) fJobs->thread.join();
-        fJobs->active  = false;
-        fJobs->running = FitJobs::Job();
-        fJobs->StartNext();
+        // No join here: called from a slot, i.e. with ROOT's global lock held, which the worker may be waiting
+        // for (integrators, plugins) -> deadlock. The job ends at its next stop check; CheckFitJobs joins it
+        // then, and the trash keeps owner alive until that point.
+        fJobs->stop           = true;
+        fJobs->running.finish = nullptr;
     }
     CheckFitJobs();
 }
+
+Bool_t CXHist1DPlayer::IsFitRunning(TObject* owner)
+{ return fJobs && fJobs->active && fJobs->running.owner == owner; }
 
 Bool_t CXHist1DPlayer::IsFitPending(TObject* owner)
 {
@@ -613,7 +622,14 @@ Bool_t CXHist1DPlayer::IsFitting()
 
 void CXHist1DPlayer::EmptyTrash()
 {
-    if (fTrash) fTrash->Delete();
+    if (fTrash == nullptr) return;
+    // a fit whose (cancelled) job is still running in the worker thread is deleted once the job ends
+    for (TObject* obj = fTrash->First(); obj;)
+    {
+        TObject* next = fTrash->After(obj);
+        if (!IsFitRunning(obj)) delete fTrash->Remove(obj);
+        obj = next;
+    }
 }
 
 void CXHist1DPlayer::SetMainWindow(CXMainWindow* w)

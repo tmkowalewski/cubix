@@ -258,6 +258,11 @@ void CXFit::Fit(Bool_t async)
             return;
         }
         fPlayer->CancelFits(this);
+        if (fPlayer->IsFitRunning(this))
+        {
+            gbash_color->WarningMessage("The previous fit is still stopping: try again in a moment");
+            return;
+        }
     }
 
     if (fPad == nullptr)
@@ -540,7 +545,7 @@ void CXFit::Fit(Bool_t async)
             bool poisson      = Opt.Contains("L");
             bool integral     = Opt.Contains("I");
             TStopwatch watch;
-            if (bayes.SetupHistogramFit(fHistogram, fFitFunction, {{fBackgd[0], fBackgd[1]}}, poisson, integral, r.Get()) &&
+            if (bayes.SetupHistogramFit(job->hist.get(), fFitFunction, {{fBackgd[0], fBackgd[1]}}, poisson, integral, r.Get()) &&
                 bayes.Run())
             {
                 bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations

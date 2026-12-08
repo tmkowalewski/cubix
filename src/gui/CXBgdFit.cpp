@@ -176,6 +176,10 @@ void CXBgdFit::Fit(Bool_t async)
             return;
         }
         fPlayer->CancelFits(this);
+        if(fPlayer->IsFitRunning(this)) {
+            gbash_color->WarningMessage("The previous fit is still stopping: try again in a moment");
+            return;
+        }
     }
     if(fListOfArrows->GetEntries()<4 || (fListOfArrows->GetEntries()%2) !=0) {
         gbash_color->WarningMessage("At least two pairs of arrows are needed to define the background to fit (two before and two after the peak)");

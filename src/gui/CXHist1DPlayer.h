@@ -172,13 +172,19 @@ class CXHist1DPlayer : public TGVerticalFrame
                      std::function<void(bool)> finish);
     //! Stops the running fit and drops the queued ones (Stop buttons)
     void StopFit();
-    //! Stops and waits for the jobs of owner, without calling their finish (owner is being cleared or deleted)
+    //! Drops the queued jobs of owner and stops its running one, without calling their finish (owner is being
+    //! cleared). Does not wait: the GUI thread must never block on the worker (ROOT holds its global lock while
+    //! a slot runs, and the fit needs it: deadlock). owner stays in use until IsFitRunning(owner) is false.
     void CancelFits(TObject* owner);
     //! A job of owner is queued or running
     Bool_t IsFitPending(TObject* owner);
+    //! The worker thread is still running a job of owner (possibly cancelled): owner must not be deleted
+    Bool_t IsFitRunning(TObject* owner);
     Bool_t IsFitting();
-    //! Timer: calls the finish of the job that ended, starts the next one
+    //! Calls the finish of the job that ended, starts the next one
     void CheckFitJobs();
+    //! Timer slot: CheckFitJobs, then deletes the cleared fits whose job has ended (safe: nothing on the stack)
+    void FitJobsTimeout();
 
     CXMainWindow* GetMainWindow() { return fMainWindow; }
     void          SetMainWindow(CXMainWindow* w);
