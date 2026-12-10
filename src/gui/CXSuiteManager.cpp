@@ -28,6 +28,9 @@
 #include "TGTextView.h"
 #include "TGraph.h"
 #include "TH1D.h"
+#include "TColor.h"
+#include "TGaxis.h"
+#include "TGraph.h"
 #include "TH2D.h"
 #include "TLatex.h"
 #include "TList.h"
@@ -81,7 +84,8 @@ namespace
         kM_LineDelete,
         kM_FluxCalibration,
         kM_RunFlux,
-        kM_RunFluxPlot
+        kM_RunFluxPlot,
+        kM_RunFluxOverlay
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -961,11 +965,13 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddEntry("Edit run...", kM_RunEdit);
         m->AddEntry("Beam flux...", kM_RunFlux);
         m->AddEntry("Plot gammas/keV", kM_RunFluxPlot);
+        m->AddEntry("Overlay beam flux on the selected pad", kM_RunFluxOverlay);
         {
             auto *r = fSuite->GetRun(ref->id);
             if (r == nullptr || !r->flux.computed)
             {
                 m->DisableEntry(kM_RunFluxPlot);
+                m->DisableEntry(kM_RunFluxOverlay);
             }
         }
         m->AddEntry("Delete run and its fits", kM_RunDelete);
@@ -1036,6 +1042,9 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_FluxCalibration: EditFluxCalibration(); return;
     case kM_RunFlux: EditRunFlux(target.id); return;
     case kM_RunFluxPlot: PlotRunFlux(target.id); return;
+    case kM_RunFluxOverlay:
+        if (fMainWindow) ToggleFluxOverlay(fMainWindow->GetSelectedPad(), nullptr, target.id);
+        return;
     case kM_AddRun: AddRun(); return;
     case kM_AddDetector: AddDetector(); return;
     case kM_AddLevel: AddLevel(); return;
@@ -2704,4 +2713,130 @@ void CXSuiteManager::PlotRunFlux(int run_id)
         return;
     }
     CXFlux::DrawGammaPerKeV(g, "Beam flux, run " + r->name, r->beam_energy, r->flux);
+}
+
+namespace
+{
+    const char *kFluxOverlay      = "cx_flux_overlay";
+    const char *kFluxOverlayAxis  = "cx_flux_axis";
+    const char *kFluxOverlayLabel = "cx_flux_label";
+} // namespace
+
+void CXSuiteManager::ToggleFluxOverlay(TVirtualPad *pad, TH1 *hist, int run_id)
+{
+    if (fSuite == nullptr || pad == nullptr) return;
+
+    // a second call removes the overlay
+    TList *prims = pad->GetListOfPrimitives();
+    bool removed = false;
+    for (const char *name : {kFluxOverlay, kFluxOverlayAxis, kFluxOverlayLabel})
+        while (TObject *o = prims->FindObject(name))
+        {
+            prims->Remove(o);
+            delete o;
+            removed = true;
+        }
+    if (removed)
+    {
+        pad->Modified();
+        pad->Update();
+        return;
+    }
+
+    if (hist == nullptr && fMainWindow) hist = fMainWindow->GetHisto(pad);
+    if (hist == nullptr || hist->GetDimension() != 1)
+    {
+        gbash_color->WarningMessage("Beam flux overlay: no 1D histogram in the selected pad");
+        return;
+    }
+
+    // the run: given, else the one of the histogram's file, else of the open file, else the one selected in the tree
+    CXSuiteRun *run = run_id >= 0 ? fSuite->GetRun(run_id) : nullptr;
+    if (run == nullptr)
+    {
+        TString file, path;
+        if (CXMainWindow::GetHistSource(hist, file, path)) run = fSuite->GetRunFromFile(file.Data());
+    }
+    // (projections of 2D histograms do not keep their file: the file open in the file list)
+    if (run == nullptr && fMainWindow && !fMainWindow->GetCurrentFileName().IsNull())
+        run = fSuite->GetRunFromFile(fMainWindow->GetCurrentFileName().Data());
+    if (run == nullptr && fSelected.kind == kRunItem) run = fSuite->GetRun(fSelected.id);
+    if (run == nullptr)
+    {
+        gbash_color->WarningMessage("Beam flux overlay: the histogram belongs to no run of the suite; select the run "
+                                    "in the suite tree");
+        return;
+    }
+    unique_ptr<TH1> g(run->flux.HasShape() ? CXFlux::ReadRunObject(run->flux.run_file, CXFlux::kGammaPerKeV) : nullptr);
+    if (g == nullptr)
+    {
+        gbash_color->WarningMessage(Form("Run %s: no beam flux computed", run->name.c_str()));
+        return;
+    }
+    double fmax = g->GetMaximum();
+    if (fmax <= 0.) return;
+
+    // scale the flux so that its maximum is at 85% of the pad height
+    pad->Update();
+    bool logy  = pad->GetLogy();
+    double y0  = pad->GetUymin(), y1 = pad->GetUymax(); // pad coordinates (log10 if log scale)
+    double peak = y0 + 0.85 * (y1 - y0);
+    double scale = 0., wmin = 0., wmax = 0.; // drawn = scale * flux; axis range in flux units
+    if (logy)
+    {
+        scale = pow(10., peak) / fmax;
+        wmin  = pow(10., y0) / scale;
+        wmax  = pow(10., y1) / scale;
+    }
+    else
+    {
+        scale = (peak - y0) / fmax; // flux 0 at the bottom of the frame
+        wmin  = 0.;
+        wmax  = (y1 - y0) / scale;
+    }
+
+    auto *gr = new TGraph;
+    gr->SetName(kFluxOverlay);
+    gr->SetTitle(Form("Beam flux, run %s", run->name.c_str()));
+    int n = 0;
+    for (int i = 1; i <= g->GetNbinsX(); i++)
+    {
+        double v = g->GetBinContent(i);
+        double y = logy ? scale * v : y0 + scale * v;
+        if (logy && v <= 0.) y = pow(10., y0); // the floor of the frame
+        gr->SetPoint(n++, g->GetXaxis()->GetBinLowEdge(i), y);
+        gr->SetPoint(n++, g->GetXaxis()->GetBinUpEdge(i), y);
+    }
+    int color = TColor::GetColor("#c0392b");
+    gr->SetLineColor(color);
+    gr->SetLineWidth(2);
+    gr->SetBit(kCanDelete);
+    gr->SetBit(kCannotPick);
+    gr->Draw("L");
+
+    // TGaxis takes user coordinates, not the log10 of the pad coordinates
+    double ax  = pad->GetLogx() ? pow(10., pad->GetUxmax()) : pad->GetUxmax();
+    double ay0 = logy ? pow(10., y0) : y0, ay1 = logy ? pow(10., y1) : y1;
+    auto *axis = new TGaxis(ax, ay0, ax, ay1, wmin, wmax, 505, logy ? "-LG" : "-L");
+    axis->SetName(kFluxOverlayAxis);
+    axis->SetLineColor(color);
+    axis->SetLabelColor(color);
+    axis->SetLabelSize(0.03);
+    axis->SetLabelOffset(0.01);
+    axis->SetBit(kCanDelete);
+    axis->Draw();
+
+    auto *label = new TLatex(1. - pad->GetRightMargin() - 0.06, 1. - pad->GetTopMargin() - 0.04,
+                             Form("Beam flux, run %s (#gamma/keV)", run->name.c_str()));
+    label->SetName(kFluxOverlayLabel);
+    label->SetNDC();
+    label->SetTextAlign(32);
+    label->SetTextSize(0.035);
+    label->SetTextColor(color);
+    label->SetBit(kCanDelete);
+    label->SetBit(kCannotPick);
+    label->Draw();
+
+    pad->Modified();
+    pad->Update();
 }

@@ -339,7 +339,7 @@ Fits not attached to any transition or known line are listed under **Unassigned 
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. A run's menu also has **Beam flux…** and **Plot gammas/keV** ([§12](#12-beam-flux)).
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)).
 
 ---
 
@@ -395,7 +395,7 @@ The choice matters little at 90°, but can reach a few hundredths of a keV at ba
 
 ## 12. Beam flux
 
-For each run, the suite can turn the beam-monitor counts into the number of beam γ rays per keV on target. It stores the result in the run's histogram file.
+For each run, the suite can turn the beam-monitor counts into the number of beam γ rays per keV on target. It stores the result in the run's histogram file and can draw it over any open spectrum, so you can see which energies the beam excites.
 
 The calculation:
 
@@ -446,6 +446,22 @@ Right-click a run and choose **Beam flux…**.
 The run's FWHM is **not** replaced. If the two differ by more than the tolerance in the settings (default 5 %), the results show a warning. They also warn if the centroid is far from the run's beam energy.
 
 The run's details pane shows the flux summary: inputs, C(E_beam), N_γ, the rate, the measured centroid and FWHM, and any warnings.
+
+### Overlay on a spectrum
+
+To draw the run's gammas/keV over the histogram, use either of these:
+
+- right-click a 1D histogram and choose **Overlay beam flux**;
+- right-click the run in the tree and choose **Overlay beam flux on the selected pad**.
+
+The overlay is scaled so that its maximum is at 85 % of the pad's height. A coloured axis on the right of the frame gives the values in γ/keV. It works with linear and log y scales. Choose the entry again to remove the overlay. After zooming or changing the scale, remove the overlay and draw it again.
+
+The run is chosen in this order:
+
+1. the run you right-clicked;
+2. the run whose file the histogram came from;
+3. the run whose file is open in the file list (projections of 2D histograms don't remember their file);
+4. the run selected in the tree.
 
 ---
 
@@ -500,6 +516,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
+- The flux overlay doesn't follow zooming: draw it again after changing the range.
 - The flux error includes only the errors of C(E) and of the monitor counts. The beam shape is treated as exact.
 
 ---
@@ -522,7 +539,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 | Branch markers: possible decays of a level (beam window or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
 | C3: peak types (SE, DE, sum) attached to their transition, known lines (background, calibration), calibration check | ✅ Phase 2 |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
-| Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check | ✅ |
+| Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check, overlay | ✅ |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*

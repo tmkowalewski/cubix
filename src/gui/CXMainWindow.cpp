@@ -1400,6 +1400,8 @@ void CXMainWindow::UpdateContextMenus()
     n = new TClassMenuItem(TClassMenuItem::kPopupSeparator, cl);
     ml->AddFirst(n);
 
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Overlay beam flux", "PopUpFluxOverlay", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Add to Stored spectra", "AddToStoredSpectra", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
@@ -1446,6 +1448,8 @@ void CXMainWindow::UpdateContextMenus()
     n = new TClassMenuItem(TClassMenuItem::kPopupSeparator, cl);
     ml->AddFirst(n);
 
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Overlay beam flux", "PopUpFluxOverlay", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Add to Stored spectra", "AddToStoredSpectra", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
@@ -1488,6 +1492,8 @@ void CXMainWindow::UpdateContextMenus()
     n = new TClassMenuItem(TClassMenuItem::kPopupSeparator, cl);
     ml->AddFirst(n);
 
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Overlay beam flux", "PopUpFluxOverlay", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Add to Stored spectra", "AddToStoredSpectra", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
@@ -1530,6 +1536,8 @@ void CXMainWindow::UpdateContextMenus()
     n = new TClassMenuItem(TClassMenuItem::kPopupSeparator, cl);
     ml->AddFirst(n);
 
+    n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Overlay beam flux", "PopUpFluxOverlay", this, "TObject *", 0);
+    ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Add to Stored spectra", "AddToStoredSpectra", this, "TObject *", 0);
     ml->AddFirst(n);
     n = new TClassMenuItem(TClassMenuItem::kPopupUserFunction, cl, "Fit Peaks", "PopUpFitPeaks", this, "TObject *", 0);
@@ -1862,6 +1870,15 @@ void CXMainWindow::PopUpFindPeaksSettings(TObject *c)
         return;
 
     fHist1DPlayer->PeakSearchWithSettings();
+}
+
+void CXMainWindow::PopUpFluxOverlay(TObject *c)
+{
+    auto *hist = dynamic_cast<TH1 *>(c);
+    if (hist == nullptr || !SelectHistoPad(hist))
+        return;
+    if (fSuiteManager)
+        fSuiteManager->ToggleFluxOverlay(GetSelectedPad(), hist);
 }
 
 void CXMainWindow::PopUpClearPeaks(TObject *c)

@@ -267,6 +267,8 @@ public:
     void PopUpFindPeaks(TObject *c);
     void PopUpFindPeaksSettings(TObject *c);
     void PopUpClearPeaks(TObject *c);
+    //! Draws (or removes) the beam flux of the histogram's run over it (analysis suite)
+    void PopUpFluxOverlay(TObject *c);
     void PopUpFitPeaks(TObject *c);
     void PopUpShowBackground(TObject *c);
     void AddToStoredSpectra(TObject *c);

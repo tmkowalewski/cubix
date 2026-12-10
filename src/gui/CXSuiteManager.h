@@ -141,6 +141,9 @@ class CXSuiteManager : public TGVerticalFrame
     // ---- spectrum markers
     void DrawMarkers();  ///< on the selected pad
     void ClearMarkers(); ///< of the selected pad
+    //! Overlays (or removes) the beam flux (gammas/keV) on the pad: of run_id, else of the run of hist,
+    //! else of the run of the file open in the file list, else of the run selected in the tree
+    void ToggleFluxOverlay(TVirtualPad *pad, TH1 *hist, int run_id = -1);
     void FitPendingMarker();
     void RedrawMarkers();
     //! candidate decays of the chosen level (or of the levels in the beam window) to the lower levels; returns how many
