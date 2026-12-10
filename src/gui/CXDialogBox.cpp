@@ -41,6 +41,8 @@
 #include "TGTextEntry.h"
 #include "TGButton.h"
 #include "TGComboBox.h"
+#include "TGFileDialog.h"
+#include "TSystem.h"
 #include "TVirtualX.h"
 
 using namespace std;
@@ -124,6 +126,68 @@ void CXDialogBox::AddCombo(const TString &argname, TString &value, const std::ve
 
     fMappingOfReturnValues[argname] = &value;
     fCombos[argname] = c;
+}
+
+void CXDialogBox::AddFile(const TString &argname, TString &value, const std::vector<TString> &file_types)
+{
+    if(fMappingOfReturnValues.count(argname)) {
+        cout << argname << " already present in the arguments, skipped" << endl;
+        return;
+    }
+    TGLabel *l = new TGLabel(this, argname);
+    auto *hf   = new TGHorizontalFrame(this);
+    TGTextBuffer *b = new TGTextBuffer(256); b->AddText(0, value.Data());
+    TGTextEntry  *t = new TGTextEntry(hf, b);
+    t->SetName(argname);
+    t->Connect("TabPressed()", "CXDialogBox", this, "TabPressed()");
+    t->Connect("ReturnPressed()", "CXDialogBox", this, "ReturnPressed()");
+    t->Resize(420, t->GetDefaultHeight());
+    hf->AddFrame(t, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 0, 5, 0, 0));
+    auto *browse = new TGTextButton(hf, "Browse...");
+    browse->Connect("Clicked()", "CXDialogBox", this, "BrowseFile()");
+    hf->AddFrame(browse, new TGLayoutHints(kLHintsCenterY | kLHintsLeft));
+    AddFrame(l, fL1);
+    AddFrame(hf, fL2);
+
+    // label then entry (read in this order on OK); the frame last, after its children
+    fWidgets->Add(l);
+    fWidgets->Add(t);
+    fWidgets->Add(browse);
+    fWidgets->Add(hf);
+
+    fMappingOfReturnValues[argname] = &value;
+    fBrowseEntries[browse] = t;
+    vector<TString> types = file_types;
+    types.push_back("All files");
+    types.push_back("*");
+    fBrowseTypes[browse] = types;
+}
+
+void CXDialogBox::BrowseFile()
+{
+    TObject *sender = static_cast<TObject*>(gTQSender);
+    if (!fBrowseEntries.count(sender)) return;
+    TGTextEntry *entry = fBrowseEntries[sender];
+    const vector<TString> &types = fBrowseTypes[sender];
+    vector<const char*> ctypes;
+    for (auto &t : types) ctypes.push_back(t.Data());
+    ctypes.push_back(nullptr);
+    ctypes.push_back(nullptr);
+
+    static TString last_dir = gSystem->WorkingDirectory();
+    TString current = entry->GetText();
+    TString dir     = current.IsNull() ? last_dir : TString(gSystem->GetDirName(current));
+    if (gSystem->AccessPathName(dir)) dir = last_dir;
+    TGFileInfo fi;
+    fi.fFileTypes = ctypes.data();
+    fi.SetIniDir(dir);
+    new TGFileDialog(gClient->GetRoot(), this, kFDOpen, &fi);
+    fi.fFileTypes = nullptr; // not owned by fi
+    if (fi.fFilename == nullptr) return;
+    last_dir = fi.fIniDir;
+    TString name = fi.fFilename;
+    if (!name.BeginsWith("/")) name = Form("%s/%s", fi.fIniDir, fi.fFilename);
+    entry->SetText(name);
 }
 
 void CXDialogBox::Popup(Bool_t *accepted)

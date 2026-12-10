@@ -152,7 +152,7 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
                    "ItemDoubleClicked(TGListTreeItem*,Int_t)");
     group->AddFrame(fTreeCanvas, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX | kLHintsExpandY, -10, -10, 0, 5));
 
-    auto *l = new TGLabel(group, "Right click: actions, double click on a fit: show and refit");
+    auto *l = new TGLabel(group, "Right click: actions. Double click: a fit is refitted, a run opens its file");
     l->SetTextJustify(kTextLeft);
     group->AddFrame(l, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 0, 5));
 
@@ -1028,6 +1028,19 @@ void CXSuiteManager::ItemDoubleClicked(TGListTreeItem *item, Int_t /*btn*/)
     if (item == nullptr || fSuite == nullptr) return;
     auto *ref = static_cast<TreeRef *>(item->GetUserData());
     if (ref && ref->kind == kObservationItem) ShowObservationFit(ref->id);
+    if (ref && ref->kind == kRunItem && fMainWindow)
+    {
+        // the run's histogram file becomes the file of the file list
+        auto *r = fSuite->GetRun(ref->id);
+        if (r == nullptr) return;
+        string file = !r->files.empty() ? r->files.front() : r->flux.run_file;
+        if (file.empty())
+            gbash_color->WarningMessage(Form("Run %s has no histogram file: set one with Edit run...", r->name.c_str()));
+        else if (gSystem->AccessPathName(file.c_str()))
+            gbash_color->ErrorMessage(Form("Run %s: file not found: %s", r->name.c_str(), file.c_str()));
+        else
+            fMainWindow->OpenFile(file.c_str());
+    }
 }
 
 void CXSuiteManager::HandleContextMenu(Int_t id)
@@ -1318,11 +1331,15 @@ Bool_t CXSuiteManager::EditRun(int run_id)
     TString energy = Form("%g", r->beam_energy);
     TString fwhm   = Form("%g", r->beam_fwhm);
     TString notes  = r->notes;
+    // histogram file of the run: its first file; a new run proposes the file open in the file list
+    TString file = !r->files.empty() ? TString(r->files.front().c_str())
+                                     : (fMainWindow ? fMainWindow->GetCurrentFileName() : TString());
 
     auto *diag = new CXDialogBox(DialogParent(), "Run");
     diag->Add("Name", name);
     diag->Add("Beam energy (keV)", energy);
     diag->Add("Beam FWHM (keV, 0 = unknown)", fwhm);
+    diag->AddFile("Histogram file of the run (ROOT)", file, {"ROOT files", "*.root"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
@@ -1334,9 +1351,26 @@ Bool_t CXSuiteManager::EditRun(int run_id)
         gbash_color->ErrorMessage("Invalid beam energy or FWHM");
         return kFALSE;
     }
+    file = file.Strip(TString::kBoth);
+    if (!file.IsNull())
+    {
+        if (!file.BeginsWith("/")) file = Form("%s/%s", gSystem->WorkingDirectory(), file.Data());
+        if (gSystem->AccessPathName(file))
+        {
+            gbash_color->ErrorMessage(Form("File not found: %s", file.Data()));
+            return kFALSE;
+        }
+    }
     name = name.Strip(TString::kBoth);
     if (name.IsNull()) name = Form("%.2f MeV", e / 1000.);
     r = fSuite->GetRun(run_id);
+    if (!file.IsNull())
+    {
+        // the chosen file becomes the first file of the run
+        auto it = find(r->files.begin(), r->files.end(), file.Data());
+        if (it != r->files.end()) r->files.erase(it);
+        r->files.insert(r->files.begin(), file.Data());
+    }
     r->name        = name.Data();
     r->beam_energy = e;
     r->beam_fwhm   = w;

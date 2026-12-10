@@ -101,9 +101,10 @@ Runs and detectors are usually created on the fly while you save fits (see [§5]
 | Name | Free text, e.g. `6.77MeV`. |
 | Beam energy (keV) | Used to recognize which run a file belongs to. |
 | Beam FWHM (keV) | 0 if unknown (then a percentage of the beam energy from the settings is used). Sets the beam window E_beam ± 2·FWHM. |
+| Histogram file of the run (ROOT) | The run's main histogram file; **Browse…** picks it. A new run proposes the file open in the file list. |
 | Notes | Free text. |
 
-The list of ROOT files that belong to a run grows automatically as you save fits from them.
+The chosen file becomes the run's first file. The list of ROOT files that belong to a run also grows automatically as you save fits from them.
 
 ### Detector
 
@@ -339,7 +340,7 @@ Fits not attached to any transition or known line are listed under **Unassigned 
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)).
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)).
 
 ---
 

@@ -40,6 +40,7 @@
 #include <vector>
 
 class TGComboBox;
+class TGTextEntry;
 
 using namespace std;
 
@@ -56,6 +57,8 @@ private:
 
     map<TString, TString* > fMappingOfReturnValues;
     map<TString, TGComboBox* > fCombos;
+    map<TObject*, TGTextEntry* > fBrowseEntries;  ///< "Browse..." button -> its text entry
+    map<TObject*, vector<TString> > fBrowseTypes; ///< "Browse..." button -> file types (description, pattern, ...)
 
     Bool_t *fAccepted = nullptr; ///< set to true when the dialog is closed with OK
 
@@ -67,6 +70,11 @@ public:
 
     //! Adds a drop-down list: value receives the text of the selected choice (initially selected if found)
     virtual void AddCombo(const TString &argname, TString &value, const std::vector<TString> &choices);
+    //! Adds a file name entry with a "Browse..." button; file_types: pairs of description and pattern
+    //! (e.g. {"ROOT files", "*.root"}), "All files" is added
+    void AddFile(const TString &argname, TString &value, const std::vector<TString> &file_types = {});
+    //! Slot of the "Browse..." buttons
+    void BrowseFile();
 
     virtual void Popup();
     //! Same as Popup(), accepted tells if the dialog was closed with OK
