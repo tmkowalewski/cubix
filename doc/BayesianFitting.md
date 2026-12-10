@@ -42,13 +42,15 @@ Peak and background fits run in a background thread, so the window stays usable 
 
 ### MCMC plots
 
-**Show MCMC plots** (Fit results section, below *Save fit result*) opens a window with the chain of the last fit, when it was Bayesian; the button is greyed out otherwise. It has one row per peak, with three quantities: the centroid (`Position_i`, blue), the width (`FWHM_i`, orange) and the area (green). A background fit has a single row with the background area.
-- A fixed width is not shown. With **Linked** FWHM only peak 0's width is sampled, so the other peaks have no width; their area stays green, in the third column.
-- Not shown, although they are sampled and enter the results: the background parameters (`BkgConst`, `BkgSlope`, `BkgExp`), the heights, the tails (`LeftTail_i`, `RightTail_i`) and the step amplitudes (`AmplitudeStep_i`). Developers choose the rows with `SetDiagnosticsGroups`.
+**Show MCMC plots** (Fit results section, below *Save fit result*) opens a window with the chain of the last fit, when it was Bayesian; the button is greyed out otherwise. It has one row per peak, then a row for the background. A background fit has a single row with the background area.
+- **Peak rows:** the centroid (`Position_i`, blue), the width (`FWHM_i`, orange), the tails switched on in the fitter (`LeftTail_i`, `RightTail_i`), then the area. Colours follow that order: blue, orange, green, purple, olive.
+- **Background row:** `BkgConst`, `BkgSlope` and `BkgExp`.
+- A fixed parameter is not shown, but its column is kept. With **Linked** FWHM or tails only peak 0's value is sampled, so the other peaks leave that column empty.
+- Not shown, although they are sampled and enter the results: the heights and the step amplitudes (`AmplitudeStep_i`). Developers choose the rows with `SetDiagnosticsGroups`.
 
 Each row has:
-- **Left, trace (caterpillar) plots:** the value at each MCMC step of the row's quantities, on one graph, each in its own horizontal band (centroid on top, then width, then area). Each quantity has its own vertical axis in its colour, spanning its band. All the axes are on the left edge of the graph, one above the other. The title above the graph doubles as the colour legend. The burn-in is drawn in a light shade, left of the dashed line; the step axis is the same in every row. The area trace starts at the dashed line: derived quantities are computed from the kept samples only, so the burn-in has no area. A healthy chain looks like stationary noise around a constant level, with no drift and no long flat stretches.
-- **Right, one posterior histogram per quantity**, in its colour: solid black line at the mean, dashed lines at the interval bounds. Above it: mean ± sd and the credible interval. The histogram spans the 0.5 % to 99.5 % quantiles, so that a few outliers do not squeeze it.
+- **Left, trace (caterpillar) plots:** the value at each MCMC step of the row's quantities, on one graph, each in its own horizontal band, in the order of the row (centroid on top, area at the bottom). Each quantity has its own vertical axis in its colour, spanning its band. All the axes are on the left edge of the graph, one above the other. The title above the graph doubles as the colour legend. The burn-in is drawn in a light shade, left of the dashed line; the step axis is the same in every row. The area trace starts at the dashed line: derived quantities are computed from the kept samples only, so the burn-in has no area. A healthy chain looks like stationary noise around a constant level, with no drift and no long flat stretches.
+- **Right, one posterior histogram per quantity**, in its colour (the window gets wider when a row has more than three quantities): solid black line at the mean, dashed lines at the interval bounds. Above it: mean ± sd and the credible interval. The histogram spans the 0.5 % to 99.5 % quantiles, so that a few outliers do not squeeze it.
 
 Signs of trouble:
 - A trace stuck against one value, or wandering slowly instead of looking like noise. Example: a seed with no peak behind it, whose centroid ends at the edge of its range (± FWHM around the seed) and whose area is negative.

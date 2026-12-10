@@ -621,7 +621,8 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
     const vector<pair<int, int>> colors = {{TColor::GetColor("#1f5fbf"), TColor::GetColor("#b9d3f0")},
                                            {TColor::GetColor("#d9480f"), TColor::GetColor("#f8c9a8")},
                                            {TColor::GetColor("#2b8a3e"), TColor::GetColor("#b7e0c0")},
-                                           {TColor::GetColor("#862e9c"), TColor::GetColor("#dcc2e6")}};
+                                           {TColor::GetColor("#862e9c"), TColor::GetColor("#dcc2e6")},
+                                           {TColor::GetColor("#8a6d00"), TColor::GetColor("#e8dca0")}};
     // value and error with the precision of the error
     auto fmt = [](double v, double sd) -> string {
         int dec = sd > 0. ? std::max(0, 1 - int(std::floor(std::log10(sd)))) : 4;
@@ -634,11 +635,12 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
 
     if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
     const int nrows   = rows.size();
-    const int width   = 1350;
+    // traces ~756 px wide, at least ~200 px per posterior column (more columns: a wider window)
+    const int width   = std::max(1350, 756 + 200 * int(ncol));
     const int height  = std::min(std::max(190 * nrows + 30, 420), 1000);
     auto *c           = new TCanvas(name, title, width, height);
     const double rowh = (1. - 30. / height) / nrows; // fraction of the canvas per row, 30 px more for the step axis
-    const double xsplit = 0.56;                      // traces | posteriors
+    const double xsplit = 756. / width;              // traces | posteriors
     const double axis_px = 58.;                      // width taken by one vertical axis
 
     for (int k = 0; k < nrows; k++)
@@ -791,7 +793,7 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
             h->GetXaxis()->SetLabelSize(psize);
             h->GetXaxis()->SetLabelColor(dark);
             h->GetXaxis()->SetAxisColor(dark);
-            h->GetXaxis()->SetNdivisions(504);
+            h->GetXaxis()->SetNdivisions(503); // long values (e.g. 1173.3385) need the room
             h->GetXaxis()->SetLabelOffset(0.01);
             h->GetYaxis()->SetLabelSize(0.);
             h->GetYaxis()->SetTickLength(0.);

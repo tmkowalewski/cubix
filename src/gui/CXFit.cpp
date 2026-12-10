@@ -550,12 +550,20 @@ void CXFit::Fit(Bool_t async)
             {
                 bayes.UpdateTF1(fFitFunction); // posterior means and standard deviations
                 job->bayes_ok = true;
-                // MCMC plots: one row per peak with its centroid, FWHM (none when fixed or linked to peak 0) and area
+                // MCMC plots: one row per peak with its centroid, FWHM, the tails in use and the area (fixed
+                // parameters, e.g. linked to peak 0, are left out by the plot), then a row for the background
                 std::vector<std::pair<std::string, std::vector<std::string>>> diag;
                 for (auto i = 0U; i < fEnergies.size(); i++)
-                    diag.push_back({Form("Peak %u", i),
-                                    {fFitFunction->GetParName(4 + i * 6 + 1), fFitFunction->GetParName(4 + i * 6 + 2),
-                                     Form("Area (peak %u)", i)}});
+                {
+                    std::vector<std::string> members = {fFitFunction->GetParName(4 + i * 6 + 1),
+                                                        fFitFunction->GetParName(4 + i * 6 + 2)};
+                    if (job->use_lt) members.push_back(fFitFunction->GetParName(4 + i * 6 + 3));
+                    if (job->use_rt) members.push_back(fFitFunction->GetParName(4 + i * 6 + 4));
+                    members.push_back(Form("Area (peak %u)", i));
+                    diag.push_back({Form("Peak %u", i), members});
+                }
+                diag.push_back({"Background", {fFitFunction->GetParName(1), fFitFunction->GetParName(2),
+                                               fFitFunction->GetParName(3)}});
                 bayes.SetDiagnosticsGroups(diag);
                 job->bayes_msg = Form("Bayesian fit: %d MCMC steps (%d burn-in), acceptance %.0f%%, %.1f s (%s likelihood)",
                                               st.steps, st.burn_in, 100. * bayes.GetAcceptanceRate(), watch.RealTime(),
