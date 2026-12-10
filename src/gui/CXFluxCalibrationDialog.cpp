@@ -12,7 +12,9 @@
 
 #include "TGButton.h"
 #include "TGFileDialog.h"
+#include "TGComboBox.h"
 #include "TGLabel.h"
+#include "TGNumberEntry.h"
 #include "TGText.h"
 #include "TGTextEdit.h"
 #include "TGTextEntry.h"
@@ -20,6 +22,7 @@
 #include "TSystem.h"
 
 #include "CXBashColor.h"
+#include "CXBayesianFitter.h"
 #include "CXDialogBox.h"
 #include "CXMainWindow.h"
 
@@ -35,7 +38,8 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
     if (fResult) fCal = *fResult;
 
     auto *head = new TGLabel(this, "Number of gammas per beam-monitor count, C(E), for a beam of centroid E. "
-                                   "One polynomial per energy segment (e.g. per mirror setting).");
+                                   "One polynomial per energy segment (e.g. per mirror setting). "
+                                   "A point without dC gets 5 % of C.");
     head->SetTextJustify(kTextLeft);
     AddFrame(head, new TGLayoutHints(kLHintsTop | kLHintsLeft, 10, 10, 10, 5));
 
@@ -51,12 +55,13 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
 
     // ---- tables
     auto *tables = new TGHorizontalFrame(this);
-    auto *gp     = new TGGroupFrame(tables, "Points: E (keV)   C   [dC]", kVerticalFrame);
+    auto *gp     = new TGGroupFrame(tables, "Points: E (keV)   C   [dC, default 5 % of C]", kVerticalFrame);
     gp->SetTextColor(CXblue);
     fPoints = new TGTextEdit(gp, 330, 260);
     gp->AddFrame(fPoints, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY));
     auto *imp = new TGTextButton(gp, "Import points...", kImport);
-    imp->SetToolTipText("Read E, C [, dC] columns from a text or CSV file (the header lines are skipped)");
+    imp->SetToolTipText("Read E, C [, dC] columns from a text or CSV file (the header lines are skipped);\n"
+                        "without dC, 5 % of C is used");
     imp->Connect("Clicked()", "CXFluxCalibrationDialog", this, Form("HandleButtons(=%d)", kImport));
     gp->AddFrame(imp, new TGLayoutHints(kLHintsLeft, 0, 0, 5, 0));
     tables->AddFrame(gp, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY, 0, 5, 0, 0));
@@ -70,6 +75,39 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
     gs->AddFrame(fit, new TGLayoutHints(kLHintsLeft, 0, 0, 5, 0));
     tables->AddFrame(gs, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY, 5, 0, 0, 0));
     AddFrame(tables, new TGLayoutHints(kLHintsTop | kLHintsExpandX | kLHintsExpandY, 10, 10, 5, 5));
+
+    // ---- fitting method (as in the peak fitter)
+    auto *gm = new TGGroupFrame(this, "Fitting Method", kVerticalFrame);
+    gm->SetTextColor(CXblue);
+    auto *mf = new TGHorizontalFrame(gm);
+    mf->AddFrame(new TGLabel(mf, "Method"), new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 5, 0, 0));
+    fMethod = new TGComboBox(mf);
+    fMethod->AddEntry("Least squares", 0);
+    if (CXBayesianFitter::IsAvailable()) fMethod->AddEntry("Bayesian (least squares + MCMC)", 1);
+    fMethod->Select(fCal.fit.method == "bayesian" && CXBayesianFitter::IsAvailable() ? 1 : 0, kFALSE);
+    fMethod->Resize(240, 22);
+    fMethod->Connect("Selected(Int_t)", "CXFluxCalibrationDialog", this, Form("HandleButtons(=%d)", kMethod));
+    mf->AddFrame(fMethod, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 15, 0, 0));
+    auto number = [&](const char *label, double value, int digits, TGNumberFormat::EStyle style, const char *tip) {
+        mf->AddFrame(new TGLabel(mf, label), new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 5, 5, 0, 0));
+        auto *e = new TGNumberEntry(mf, value, digits, -1, style, TGNumberFormat::kNEAPositive);
+        if (tip) e->GetNumberEntry()->SetToolTipText(tip);
+        mf->AddFrame(e, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 0, 10, 0, 0));
+        return e;
+    };
+    fSteps  = number("MCMC steps", fCal.fit.steps, 7, TGNumberFormat::kNESInteger, "Metropolis-Hastings steps");
+    fBurnIn = number("Burn-in", fCal.fit.burn_in, 6, TGNumberFormat::kNESInteger, "First steps discarded");
+    fBandCL = number("Band level (%)", 100. * fCal.fit.cl, 6, TGNumberFormat::kNESReal,
+                     "Level of the band: credible interval (Bayesian) or confidence interval (least squares)");
+    fBandCL->SetLimits(TGNumberFormat::kNELLimitMinMax, 1., 99.99);
+    fMCMCButton = new TGTextButton(mf, "Show MCMC plots", kMCMC);
+    fMCMCButton->SetToolTipText("Last Bayesian fit, one row per segment: traces (caterpillar plots) of its\n"
+                                "coefficients on one graph, and their posteriors to the right");
+    fMCMCButton->Connect("Clicked()", "CXFluxCalibrationDialog", this, Form("HandleButtons(=%d)", kMCMC));
+    fMCMCButton->SetEnabled(kFALSE);
+    mf->AddFrame(fMCMCButton, new TGLayoutHints(kLHintsCenterY | kLHintsRight, 10, 0, 0, 0));
+    gm->AddFrame(mf, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 0, 0, 3, 3));
+    AddFrame(gm, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 10, 10, 5, 5));
 
     // ---- fit results
     auto *gr = new TGGroupFrame(this, "Fit", kVerticalFrame);
@@ -92,6 +130,11 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
 
     FillTables();
     ShowFit("");
+    UpdateMethod();
+    // a calibration already fitted is kept by OK if nothing is changed
+    if (!fCal.segments.empty() &&
+        all_of(fCal.segments.begin(), fCal.segments.end(), [](const CXFluxCalSegment &sg) { return sg.fitted; }))
+        fFittedState = State();
 
     MapSubwindows();
     Resize(GetDefaultWidth(), GetDefaultHeight());
@@ -105,6 +148,8 @@ CXFluxCalibrationDialog::~CXFluxCalibrationDialog() = default; // kDeepCleanup
 void CXFluxCalibrationDialog::FillTables()
 {
     ostringstream p, s;
+    p.precision(10);
+    s.precision(10);
     for (auto &pt : fCal.points)
     {
         p << pt.energy << "  " << pt.value;
@@ -123,6 +168,15 @@ Bool_t CXFluxCalibrationDialog::ReadTables()
     if (c.monitor.empty()) c.monitor = "monitor";
     c.points.clear();
     c.segments.clear();
+    c.fit.method  = fMethod->GetSelected() == 1 ? "bayesian" : "least_squares";
+    c.fit.steps   = (int)fSteps->GetNumber();
+    c.fit.burn_in = (int)fBurnIn->GetNumber();
+    c.fit.cl      = fBandCL->GetNumber() / 100.;
+    if (c.fit.burn_in >= c.fit.steps)
+    {
+        gbash_color->ErrorMessage("The burn-in must be shorter than the MCMC steps");
+        return kFALSE;
+    }
 
     TString text = fPoints->GetText()->AsString();
     istringstream ps(text.Data());
@@ -193,11 +247,13 @@ void CXFluxCalibrationDialog::ShowFit(const std::string &messages)
             out << "not fitted\n";
             continue;
         }
-        out << s.npoints << " points, ";
-        if (s.weighted)
-            out << Form("chi2/ndf = %.3g/%d", s.chi2, s.ndf);
+        out << s.npoints << " points";
+        if (s.nassumed) out << " (" << s.nassumed << " with 5 % errors)";
+        out << Form(", chi2/ndf = %.3g/%d", s.chi2, s.ndf);
+        if (s.bayesian)
+            out << Form(", Bayesian: posterior mean +- sd, MCMC acceptance %.0f %%", 100. * s.acceptance);
         else
-            out << Form("scatter %.2g %% (no point errors: unweighted)", 100. * s.rel_rms);
+            out << ", least squares";
         out << "\n   C(E) =";
         for (size_t k = 0; k < s.params.size(); k++)
         {
@@ -245,13 +301,31 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
         gbash_color->InfoMessage(Form("%zu flux calibration points read from %s", pts.size(), fi.fFilename));
         return;
     }
+    case kMethod: UpdateMethod(); return;
+    case kMCMC:
+    {
+        // one window, one row per segment (like the peaks of a peak fit)
+        vector<const CXBayesianFitter *> fitters;
+        for (auto &p : fSamplers)
+            if (p) fitters.push_back(p.get());
+        if (fitters.empty() ||
+            !CXBayesianFitter::DrawDiagnostics(fitters, "cx_mcmc_flux", Form("MCMC: flux calibration (%s)", fCal.monitor.c_str())))
+            gbash_color->WarningMessage("No Bayesian fit yet: choose the Bayesian method and Fit");
+        return;
+    }
     case kFit:
     case kOK:
     {
+        CXFluxCalibration last = fCal;
         if (!ReadTables()) return;
-        string messages;
-        fCal.Fit(messages);
-        ShowFit(messages);
+        // OK keeps the last fit when nothing changed since (a new MCMC chain would differ slightly from the plot)
+        if (id == kOK && !fFittedState.empty() && State() == fFittedState)
+        {
+            string monitor = fCal.monitor;
+            fCal           = last;
+            fCal.monitor   = monitor;
+        } else
+            DoFit();
         if (id == kFit)
         {
             CXFlux::DrawCalibration(fCal, fRunEnergies);
@@ -265,4 +339,33 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
     case kCancel: DeleteWindow(); return;
     default: return;
     }
+}
+
+string CXFluxCalibrationDialog::State()
+{
+    ostringstream o;
+    o.precision(10);
+    o << fCal.fit.method << " " << fCal.fit.steps << " " << fCal.fit.burn_in << " " << fCal.fit.cl << "\n";
+    for (auto &p : fCal.points) o << p.energy << " " << p.value << " " << p.error << "\n";
+    for (auto &sg : fCal.segments) o << sg.emin << " " << sg.emax << " " << sg.degree << " " << sg.label << "\n";
+    return o.str();
+}
+
+void CXFluxCalibrationDialog::DoFit()
+{
+    string messages;
+    fSamplers.clear();
+    gSystem->ProcessEvents();
+    fCal.Fit(messages, &fSamplers);
+    fFittedState = State();
+    ShowFit(messages);
+    bool bayes = any_of(fSamplers.begin(), fSamplers.end(), [](const shared_ptr<CXBayesianFitter> &p) { return p != nullptr; });
+    fMCMCButton->SetEnabled(bayes);
+}
+
+void CXFluxCalibrationDialog::UpdateMethod()
+{
+    Bool_t bayes = fMethod->GetSelected() == 1;
+    fSteps->SetState(bayes);
+    fBurnIn->SetState(bayes);
 }

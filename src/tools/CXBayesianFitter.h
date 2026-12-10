@@ -188,6 +188,10 @@ class CXBayesianFitter
     ///  - right: the posterior histogram of each quantity (same colour), with its mean and central credible interval.
     /// nullptr without result.
     TCanvas *DrawDiagnostics(const char *name = "cx_mcmc", const char *title = "MCMC diagnostics") const;
+    /// Same, with the rows of several fitters (e.g. one per segment of a calibration) in one canvas, in order;
+    /// the fitters without result are skipped
+    static TCanvas *DrawDiagnostics(const std::vector<const CXBayesianFitter *> &fitters, const char *name,
+                                    const char *title);
 
     // ---- tools usable without sampling
     /// Weighted quantile of values

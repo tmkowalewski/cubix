@@ -162,8 +162,12 @@ CXRunFluxDialog::CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const
     fShapeSource = new TGLabel(g, "");
     fShapeSource->SetTextJustify(kTextLeft);
     g->AddFrame(fShapeSource, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, 0, 0, 3, 3));
-    AddButton(g, this, "Choose...", kShapeChoose,
+    auto *sb = new TGHorizontalFrame(g);
+    AddButton(sb, this, "Choose...", kShapeChoose,
               "Pick a 1D histogram in any ROOT file: it is copied into the run file as flux/beam_shape");
+    AddButton(sb, this, "None (Gaussian)", kShapeNone,
+              "No measured beam shape: a Gaussian of the run's FWHM, centred on the beam energy, is used");
+    g->AddFrame(sb, new TGLayoutHints(kLHintsTop | kLHintsLeft));
     AddFrame(g, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 10, 10, 5, 5));
 
     // ---- results
@@ -243,7 +247,12 @@ void CXRunFluxDialog::UpdateLabels()
         fShapeSource->SetText(Form("%s of %s, stored as %s:flux/beam_shape", fFlux.shape_hist.c_str(),
                                    gSystem->BaseName(fFlux.shape_file.c_str()), gSystem->BaseName(fFlux.run_file.c_str())));
     else
-        fShapeSource->SetText("none");
+    {
+        double fwhm = fRun.beam_fwhm > 0. ? fRun.beam_fwhm : fRun.default_fwhm;
+        fShapeSource->SetText(fwhm > 0. ? Form("none: Gaussian of FWHM %.1f keV (%s) centred on %.1f keV", fwhm,
+                                               fRun.beam_fwhm > 0. ? "the run's" : "suite default", fRun.beam_energy)
+                                        : "none, and the run has no FWHM: choose a beam shape or set the run's FWHM");
+    }
     Layout();
 }
 
@@ -404,12 +413,24 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
         ShowResults();
         return;
     }
+    case kShapeNone:
+    {
+        if (!ReadEntries()) return;
+        fPendingShape.reset();
+        fFlux.shape_file.clear();
+        fFlux.shape_hist.clear();
+        fFlux.shape_energy_unit = 1.;
+        fFlux.computed          = false;
+        UpdateLabels();
+        ShowResults();
+        return;
+    }
     case kCompute:
     {
         if (!ReadEntries() || !WritePendingShape()) return;
-        if (fFlux.run_file.empty()) fFlux.run_file = RunFile();
+        if (fFlux.run_file.empty() || !fFlux.HasShape()) fFlux.run_file = RunFile();
         string error;
-        if (!CXFlux::Compute(fFlux, fCal, fRun.beam_energy, fRun.beam_fwhm, fFWHMTolerance, error))
+        if (!CXFlux::Compute(fFlux, fCal, fRun.beam_energy, fRun.beam_fwhm, fFWHMTolerance, error, fRun.default_fwhm))
             gbash_color->ErrorMessage(Form("Beam flux not computed: %s", error.c_str()));
         else
         {
@@ -445,7 +466,7 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
     case kOK:
     {
         if (!ReadEntries() || !WritePendingShape()) return;
-        if (fFlux.run_file.empty()) fFlux.run_file = RunFile();
+        if (fFlux.run_file.empty() || !fFlux.HasShape()) fFlux.run_file = RunFile();
         if (fResult) *fResult = fFlux;
         if (fAccepted) *fAccepted = kTRUE;
         DeleteWindow();

@@ -73,6 +73,7 @@ namespace
                     {"n_gamma_err", f.n_gamma_err},
                     {"shape_centroid_keV", f.shape_centroid},
                     {"shape_fwhm_keV", f.shape_fwhm},
+                    {"shape_assumed_gaussian", f.shape_assumed},
                     {"computed_at", f.computed_at},
                     {"warnings", f.warnings}};
     }
@@ -100,6 +101,7 @@ namespace
         f.n_gamma_err       = j.value("n_gamma_err", 0.);
         f.shape_centroid    = j.value("shape_centroid_keV", 0.);
         f.shape_fwhm        = j.value("shape_fwhm_keV", 0.);
+        f.shape_assumed     = j.value("shape_assumed_gaussian", false);
         f.computed_at       = j.value("computed_at", string());
         f.warnings          = j.value("warnings", string());
         return f;
@@ -120,11 +122,20 @@ namespace
                                 {"chi2", s.chi2},
                                 {"ndf", s.ndf},
                                 {"npoints", s.npoints},
-                                {"weighted", s.weighted},
-                                {"rel_rms", s.rel_rms}});
+                                {"n_assumed_errors", s.nassumed},
+                                {"bayesian", s.bayesian},
+                                {"acceptance", s.acceptance},
+                                {"band_cl", s.band_cl},
+                                {"band_keV", s.band_e},
+                                {"band_lo", s.band_lo},
+                                {"band_hi", s.band_hi}});
         return json{{"monitor", c.monitor},
                     {"notes", c.notes},
-                    {"units", "value: gammas per monitor count; polynomials in x = E / 1000 (MeV)"},
+                    {"units", "value: gammas per monitor count; polynomials in x = E / 1000 (MeV); error 0: 5 % assumed"},
+                    {"fit", json{{"method", c.fit.method},
+                                 {"mcmc_steps", c.fit.steps},
+                                 {"mcmc_burn_in", c.fit.burn_in},
+                                 {"band_cl", c.fit.cl}}},
                     {"points", pts},
                     {"segments", segs}};
     }
@@ -134,6 +145,14 @@ namespace
         CXFluxCalibration c;
         c.monitor = j.value("monitor", c.monitor);
         c.notes   = j.value("notes", string());
+        if (j.contains("fit"))
+        {
+            const json &jf = j["fit"];
+            c.fit.method   = jf.value("method", c.fit.method);
+            c.fit.steps    = jf.value("mcmc_steps", c.fit.steps);
+            c.fit.burn_in  = jf.value("mcmc_burn_in", c.fit.burn_in);
+            c.fit.cl       = jf.value("band_cl", c.fit.cl);
+        }
         for (auto &jp : j.value("points", json::array()))
             c.points.push_back(CXFluxCalPoint{jp.value("energy_keV", 0.), jp.value("value", 0.), jp.value("error", 0.)});
         for (auto &js : j.value("segments", json::array()))
@@ -149,8 +168,14 @@ namespace
             s.chi2    = js.value("chi2", 0.);
             s.ndf     = js.value("ndf", 0);
             s.npoints = js.value("npoints", 0);
-            s.weighted = js.value("weighted", false);
-            s.rel_rms  = js.value("rel_rms", 0.);
+            s.nassumed   = js.value("n_assumed_errors", 0);
+            s.bayesian   = js.value("bayesian", false);
+            s.acceptance = js.value("acceptance", 0.);
+            s.band_cl    = js.value("band_cl", 0.6827);
+            if (js.contains("band_keV")) s.band_e = js["band_keV"].get<vector<double>>();
+            if (js.contains("band_lo")) s.band_lo = js["band_lo"].get<vector<double>>();
+            if (js.contains("band_hi")) s.band_hi = js["band_hi"].get<vector<double>>();
+            if (s.band_lo.size() != s.band_e.size() || s.band_hi.size() != s.band_e.size()) s.band_e.clear();
             c.segments.push_back(s);
         }
         return c;
@@ -1438,7 +1463,9 @@ bool CXAnalysisSuite::ComputeRunFlux(int run_id, string &error)
         error = "unknown run";
         return false;
     }
-    if (!CXFlux::Compute(r->flux, fFluxCalibration, r->beam_energy, r->beam_fwhm, fSettings.flux_fwhm_tolerance, error))
+    if (r->flux.run_file.empty()) r->flux.run_file = GetRunFluxFile(*r);
+    if (!CXFlux::Compute(r->flux, fFluxCalibration, r->beam_energy, r->beam_fwhm, fSettings.flux_fwhm_tolerance, error,
+                         fSettings.beam_fwhm_rel * r->beam_energy))
         return false;
     r->flux.computed_at = Now();
     return true;

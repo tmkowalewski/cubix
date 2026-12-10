@@ -7,6 +7,7 @@
 #include "CXBayesianFitter.h"
 
 #include <algorithm>
+#include <deque>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -548,73 +549,91 @@ CXPosteriorSummary CXBayesianFitter::AddDerivedQuantity(const string &name, cons
 
 TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) const
 {
-    if (!HasResult()) return nullptr;
+    return DrawDiagnostics(std::vector<const CXBayesianFitter *>{this}, name, title);
+}
 
-    // every free parameter and derived quantity: trace (step graph) and posterior
+TCanvas *CXBayesianFitter::DrawDiagnostics(const std::vector<const CXBayesianFitter *> &fitters, const char *name,
+                                           const char *title)
+{
+    // every free parameter and derived quantity of each fitter: trace (step graph) and posterior
     struct Quantity
     {
         string name;
         vector<double> steps, vals;      ///< trace, burn-in included for the parameters
         vector<pair<double, double>> vw; ///< posterior samples (value, weight)
         CXPosteriorSummary s;
+        double cl = 0.6827;
     };
-    vector<Quantity> all;
-    const double nsteps = fSettings.steps;
-    for (size_t i = 0; i < fValues.size(); i++)
+    struct Row
     {
-        if (fFixed[i]) continue;
-        Quantity q;
-        q.name = fNames[i].empty() ? Form("p%zu", i) : fNames[i];
-        for (size_t t = 0; t < fTracePoints.size(); t++)
-        {
-            double end = t + 1 < fTraceSteps.size() ? fTraceSteps[t + 1] : nsteps;
-            q.steps.push_back(fTraceSteps[t]);
-            q.vals.push_back(fTracePoints[t][i]);
-            q.steps.push_back(end);
-            q.vals.push_back(fTracePoints[t][i]);
-        }
-        for (size_t k = 0; k < fSamples.size(); k++) q.vw.emplace_back(fSamples[k][i], fWeights[k]);
-        q.s = GetSummary(i);
-        all.push_back(std::move(q));
-    }
-    for (size_t d = 0; d < fDerivedNames.size(); d++)
+        string title;
+        vector<pair<const Quantity *, int>> members; ///< quantity and its position in the group
+        double burn_in = 0.;
+    };
+    std::deque<Quantity> all; // stable addresses
+    vector<Row> rows;
+    double nsteps = 0.;
+    size_t ncol   = 1; // posterior columns
+    for (const CXBayesianFitter *f : fitters)
     {
-        Quantity q;
-        q.name      = fDerivedNames[d];
-        double step = fSettings.burn_in;
-        for (size_t k = 0; k < fSamples.size(); k++)
+        if (f == nullptr || !f->HasResult()) continue;
+        const double fsteps = f->fSettings.steps;
+        nsteps              = std::max(nsteps, fsteps);
+        const size_t first  = all.size();
+        for (size_t i = 0; i < f->fValues.size(); i++)
         {
-            q.steps.push_back(step);
-            q.vals.push_back(fDerivedValues[d][k]);
-            step += fWeights[k];
-            q.steps.push_back(step);
-            q.vals.push_back(fDerivedValues[d][k]);
-            q.vw.emplace_back(fDerivedValues[d][k], fWeights[k]);
+            if (f->fFixed[i]) continue;
+            Quantity q;
+            q.name = f->fNames[i].empty() ? Form("p%zu", i) : f->fNames[i];
+            for (size_t t = 0; t < f->fTracePoints.size(); t++)
+            {
+                double end = t + 1 < f->fTraceSteps.size() ? f->fTraceSteps[t + 1] : fsteps;
+                q.steps.push_back(f->fTraceSteps[t]);
+                q.vals.push_back(f->fTracePoints[t][i]);
+                q.steps.push_back(end);
+                q.vals.push_back(f->fTracePoints[t][i]);
+            }
+            for (size_t k = 0; k < f->fSamples.size(); k++) q.vw.emplace_back(f->fSamples[k][i], f->fWeights[k]);
+            q.s  = f->GetSummary(i);
+            q.cl = f->fSettings.cl;
+            all.push_back(std::move(q));
         }
-        size_t k          = 0;
-        const auto &vals  = fDerivedValues[d];
-        q.s               = GetSummary([&vals, &k](const double *) { return vals[k++]; });
-        all.push_back(std::move(q));
+        for (size_t d = 0; d < f->fDerivedNames.size(); d++)
+        {
+            Quantity q;
+            q.name      = f->fDerivedNames[d];
+            double step = f->fSettings.burn_in;
+            for (size_t k = 0; k < f->fSamples.size(); k++)
+            {
+                q.steps.push_back(step);
+                q.vals.push_back(f->fDerivedValues[d][k]);
+                step += f->fWeights[k];
+                q.steps.push_back(step);
+                q.vals.push_back(f->fDerivedValues[d][k]);
+                q.vw.emplace_back(f->fDerivedValues[d][k], f->fWeights[k]);
+            }
+            size_t k         = 0;
+            const auto &vals = f->fDerivedValues[d];
+            q.s              = f->GetSummary([&vals, &k](const double *) { return vals[k++]; });
+            q.cl             = f->fSettings.cl;
+            all.push_back(std::move(q));
+        }
+        // rows: each member keeps its position in its group (colour, band and posterior column), so that the same
+        // role has the same place in every row even when a quantity is missing (fixed parameter)
+        if (f->fDiagGroups.empty())
+            for (size_t k = first; k < all.size(); k++) rows.push_back({all[k].name, {{&all[k], 0}}, double(f->fSettings.burn_in)});
+        else
+            for (auto &g : f->fDiagGroups)
+            {
+                Row row{g.first, {}, double(f->fSettings.burn_in)};
+                for (size_t j = 0; j < g.second.size(); j++)
+                    for (size_t k = first; k < all.size(); k++)
+                        if (all[k].name == g.second[j]) row.members.push_back({&all[k], int(j)});
+                if (row.members.empty()) continue;
+                ncol = std::max(ncol, g.second.size());
+                rows.push_back(std::move(row));
+            }
     }
-
-    // rows
-    // rows: each member keeps its position in its group (colour, axis side and posterior column), so that the same
-    // role has the same place in every row even when a quantity is missing (fixed parameter)
-    vector<pair<string, vector<pair<const Quantity *, int>>>> rows;
-    size_t ncol = 1; // posterior columns
-    if (fDiagGroups.empty())
-        for (auto &q : all) rows.push_back({q.name, {{&q, 0}}});
-    else
-        for (auto &g : fDiagGroups)
-        {
-            vector<pair<const Quantity *, int>> members;
-            for (size_t j = 0; j < g.second.size(); j++)
-                for (auto &q : all)
-                    if (q.name == g.second[j]) members.push_back({&q, int(j)});
-            if (members.empty()) continue;
-            rows.push_back({g.first, members});
-            ncol = std::max(ncol, g.second.size());
-        }
     if (rows.empty()) return nullptr;
 
     // colours of the quantities of a row: dark (trace, axis, histogram line) and light (burn-in, histogram fill)
@@ -645,7 +664,8 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
 
     for (int k = 0; k < nrows; k++)
     {
-        const auto &members = rows[k].second;
+        const auto &members = rows[k].members;
+        const double burn_in = rows[k].burn_in;
         const bool last     = (k == nrows - 1);
         double y1 = last ? 0. : 1. - (k + 1) * rowh, y2 = 1. - k * rowh;
         double padpx   = (y2 - y1) * height;
@@ -691,7 +711,7 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
             for (size_t t = 0; t < y.size(); t++) y[t] = b_lo + (b_hi - b_lo) * (q.vals[t] - lo) / (hi - lo);
 
             // burn-in (light) and kept chain (dark)
-            long split = std::lower_bound(q.steps.begin(), q.steps.end(), double(fSettings.burn_in)) - q.steps.begin();
+            long split = std::lower_bound(q.steps.begin(), q.steps.end(), burn_in) - q.steps.begin();
             if (split > 0)
             {
                 int nb   = std::min<long>(split + 1, q.steps.size()); // joins the kept chain
@@ -739,16 +759,16 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
             axis->SetBit(kCanDelete);
             axis->Draw();
         }
-        if (fSettings.burn_in > 0)
+        if (burn_in > 0.)
         {
-            auto *l = new TLine(fSettings.burn_in, 0., fSettings.burn_in, 1.);
+            auto *l = new TLine(burn_in, 0., burn_in, 1.);
             l->SetLineStyle(2);
             l->SetLineColor(kGray + 2);
             l->SetBit(kCanDelete);
             l->Draw();
         }
         // title and colour legend above the frame
-        string head = "#bf{" + rows[k].first + "}";
+        string head = "#bf{" + rows[k].title + "}";
         for (auto &mem : members)
             head += Form("   #color[%d]{%s}", colors[mem.second % colors.size()].first, mem.first->name.c_str());
         auto *lab = new TLatex(lmarg, 1. - 0.75 * tmargin, head.c_str());
@@ -850,7 +870,7 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
             auto *t1 = new TLatex(0.13, 1. - 0.42 * ptop, Form("#color[%d]{#bf{%s}}  %s", dark, q.name.c_str(),
                                                                fmt(q.s.mean, q.s.sd).c_str()));
             auto *t2 = new TLatex(0.13, 1. - 0.88 * ptop, Form("[%s, %s] (%.4g%%)", fmt1(q.s.lo, q.s.sd).c_str(),
-                                                               fmt1(q.s.hi, q.s.sd).c_str(), 100. * fSettings.cl));
+                                                               fmt1(q.s.hi, q.s.sd).c_str(), 100. * q.cl));
             for (auto *t : {t1, t2})
             {
                 t->SetNDC();

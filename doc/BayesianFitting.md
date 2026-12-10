@@ -76,6 +76,10 @@ With the frequentist method, the band is the linear propagation of the parameter
 
 The saved fit settings now include the method, the MCMC steps and burn-in, the level and the band switch, so **Refit** repeats a Bayesian fit as a Bayesian fit. For Bayesian fits, each saved peak also stores the credible intervals of its centroid and area (`centroid_interval`, `area_interval` in `suite.json`).
 
+### Flux calibration
+
+The analysis suite's flux calibration (gammas per beam-monitor count against beam energy, one polynomial per energy segment) uses the same sampler: weighted least squares first, then MCMC with flat priors, through `CXBayesianFitter::SetupGraphFit`. Its dialog has the same Fitting Method settings and a **Show MCMC plots** button: one window, one row per segment, laid out like the peak rows above. See §12 of [AnalysisSuite.md](AnalysisSuite.md).
+
 ### Timing
 
 A single peak with the `I` option takes a few seconds (20000 steps, each evaluating the likelihood over the fit range). Without `I`, or for a background fit, it takes under a second. Fewer steps are faster; more steps give smoother intervals and bands.

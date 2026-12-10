@@ -30,6 +30,7 @@ class CXRunFluxDialog : public TGTransientFrame
     {
         std::string name;
         double beam_energy = 0., beam_fwhm = 0.; ///< keV
+        double default_fwhm = 0.;                ///< keV, FWHM of the Gaussian beam shape when the run has none
         std::vector<std::string> files;          ///< histogram files of the run
         std::string preferred_file;              ///< the run file to propose (e.g. open in the file list)
     };
@@ -45,6 +46,7 @@ class CXRunFluxDialog : public TGTransientFrame
         kMonitorHist,
         kTimeRunInfo,
         kShapeChoose,
+        kShapeNone,
         kCompute,
         kPlot
     };

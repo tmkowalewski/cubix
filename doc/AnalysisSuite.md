@@ -401,7 +401,7 @@ For each run, the suite can turn the beam-monitor counts into the number of beam
 The calculation:
 
 1. **N_γ = C(E_beam) × M.** M is the beam-monitor (MPAD) count for the run. C(E) is the flux calibration: the number of γ rays recorded by the 100 %-efficient MOLLY detector (background corrected) per monitor count, for a beam with centroid E.
-2. The run's **beam shape** (the unfolded energy distribution of the beam) is scaled so that its integral is N_γ.
+2. The run's **beam shape** (the unfolded energy distribution of the beam) is scaled so that its integral is N_γ. Without a beam shape, a Gaussian centred on the beam energy, with the run's FWHM, is used.
 3. **Gammas/keV** = the scaled shape divided by the bin width (keV).
 
 The relative errors of C and M are added in quadrature.
@@ -411,15 +411,17 @@ The relative errors of C and M are added in quadrature.
 There is one calibration per suite. To open it, right-click the suite or the **Runs** folder and choose **Flux calibration…**.
 
 - **Beam monitor:** the monitor's name (default `MPAD`), used in the labels.
-- **Points:** one point per line, `E(keV)  C  [dC]`. **Import points…** reads a text or CSV file with columns E, C and optionally dC, in MeV or keV.
+- **Points:** one point per line, `E(keV)  C  [dC]`. A point without dC gets **5 % of C**. **Import points…** reads a text or CSV file with columns E, C and optionally dC, in MeV or keV. The file dialog shows `.csv` files first; switch its type to see `.txt`, `.dat` or all files.
 - **Segments:** one polynomial per line, `Emin  Emax  degree  [label]`, in keV. Use one segment per FEL mirror configuration: C(E) jumps when the mirrors change, so a single polynomial can't follow it. Segments must not overlap.
-- **Fit and plot** fits every segment and draws the points, the curves with their ±1σ bands, the segment boundaries and a star at each run's beam energy.
+- **Fitting Method**, as in the Peak Fitter:
+  - **Bayesian (least squares + MCMC)**, the default: a weighted least-squares fit gives the starting point, then the same MCMC sampler as the Peak Fitter samples the posterior of the polynomial coefficients (flat priors). C(E) uses the posterior means, and its error uses the posterior covariance. See [BayesianFitting.md](BayesianFitting.md).
+  - **Least squares:** the weighted fit only.
+  - **MCMC steps** and **Burn-in** set the chain. **Band level (%)** sets the band: a credible interval for a Bayesian fit, a confidence interval for least squares.
+- **Fit and plot** fits every segment and draws the points, the curves, their bands (a light tint of the curve's colour), the segment boundaries and a star at each run's beam energy. The plot and the Fit box show χ²/ν for each segment.
+- **Show MCMC plots**, after a Bayesian fit, opens one window with a row per segment: the traces of the segment's coefficients on one graph (each in its own band, with its own axis) and their posteriors to the right, as in the Peak Fitter's MCMC plots.
+- **OK** keeps the last fit if nothing has changed since; otherwise it fits again.
 
-The polynomials use x = E/MeV.
-
-- **Points with errors:** the fit is weighted, and the plot shows χ²/ν.
-- **Points without errors:** the fit is unweighted. The parameter errors are scaled by the scatter of the points, and the plot shows the relative scatter.
-- **Some points with errors and some without:** the fit is unweighted, with a warning.
+The polynomials use x = E/MeV. The fit settings and each segment's band are stored in `suite.json`.
 
 A beam energy outside every segment is extrapolated from the nearest segment, with a warning.
 
@@ -432,7 +434,7 @@ Right-click a run and choose **Beam flux…**.
 | Histogram file of the run | One of the run's files; the file open in the file list is proposed. The flux objects are written into it. |
 | Monitor counts and error | Typed in, or **From histogram…**. For a 1D histogram, every bin is summed. For a 2D histogram (Y = channel, X = ADC or energy), the chosen channel's Y bin is summed over all of X. |
 | Run time (s) | Typed in, or **From run_info**: the `run_info/run_time` parameter written by CALib, which is summed wall-clock time without pauses, not live time. cubix says so when only some sub-runs had times. Run time is only used to show the rate (γ/s). |
-| Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. |
+| Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. **None (Gaussian)**: no measured shape, so a Gaussian with the run's FWHM, centred on the beam energy, is used. If the run has no FWHM, the default FWHM from the settings is used, with a warning. |
 
 **Compute** calculates the flux and writes `flux/gamma_per_keV`. **Plot gammas/keV** draws it. **OK** stores the inputs and results in the suite.
 
@@ -443,6 +445,8 @@ Right-click a run and choose **Beam flux…**.
 - the peak height comes from a parabola through the 5 bins around the maximum;
 - the two half-maximum crossings are interpolated linearly;
 - the centroid is the mean of the shape.
+
+With the Gaussian, there is nothing to check: the results say the shape was assumed.
 
 The run's FWHM is **not** replaced. If the two differ by more than the tolerance in the settings (default 5 %), the results show a warning. They also warn if the centroid is far from the run's beam energy.
 
@@ -455,7 +459,7 @@ To draw the run's gammas/keV over the histogram, use either of these:
 - right-click a 1D histogram and choose **Overlay beam flux**;
 - right-click the run in the tree and choose **Overlay beam flux on the selected pad**.
 
-The overlay is scaled so that its maximum is at 85 % of the pad's height. A coloured axis on the right of the frame gives the values in γ/keV. It works with linear and log y scales. Choose the entry again to remove the overlay. After zooming or changing the scale, remove the overlay and draw it again.
+The overlay has a fixed scale, in the units of the histogram: its maximum is drawn at 1.25 times the tallest bin of the histogram in the beam energy range (where the flux is at least 1 % of its maximum, ±3σ for a Gaussian beam). It is not rescaled when you zoom, so it moves with the data, in linear and log y scale. When the overlay is added, the histogram's y range is raised if needed so the flux peak is visible; removing the overlay restores it. The overlay is green. Its axis, on the right edge of the frame, gives the values in γ/keV: ticks point into the plot and the labels sit just outside it. The pad's right margin is widened for the labels while the overlay is shown, and restored when it is removed. Choose the entry again to remove the overlay.
 
 The run is chosen in this order:
 
@@ -517,7 +521,6 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
-- The flux overlay doesn't follow zooming: draw it again after changing the range.
 - The flux error includes only the errors of C(E) and of the monitor counts. The beam shape is treated as exact.
 
 ---
