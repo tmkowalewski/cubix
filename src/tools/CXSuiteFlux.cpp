@@ -570,10 +570,11 @@ TCanvas *CXFlux::DrawCalibration(const CXFluxCalibration &cal, const vector<doub
     frame->SetTitle(";Beam energy (keV);Gammas per monitor count");
     frame->GetYaxis()->SetTitle(Form("Gammas per %s count", cal.monitor.c_str()));
     frame->GetYaxis()->SetTitleOffset(1.3);
+    frame->GetYaxis()->SetMaxDigits(3); // x10^3 instead of 6-digit labels running into the title
 
     const vector<int> colors = {TColor::GetColor("#1f5fbf"), TColor::GetColor("#d9480f"), TColor::GetColor("#2b8a3e"),
                                 TColor::GetColor("#862e9c"), TColor::GetColor("#8a6d00")};
-    auto *leg = new TLegend(0.45, 0.12, 0.95, 0.30);
+    auto *leg = new TLegend(0.42, 0.12, 0.95, 0.32);
     leg->SetBorderSize(0);
     leg->SetFillStyle(0);
     leg->SetTextSize(0.032);

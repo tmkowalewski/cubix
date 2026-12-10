@@ -217,7 +217,9 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
     case kImport:
     {
         static TString dir = gSystem->WorkingDirectory();
-        static const char *types[] = {"Text / CSV", "*.csv *.txt *.dat", "All files", "*", nullptr, nullptr};
+        // one pattern per entry: TGFileDialog does not split "*.csv *.txt"
+        static const char *types[] = {"CSV files", "*.csv", "Text files", "*.txt", "Data files", "*.dat",
+                                      "All files", "*",     nullptr,      nullptr};
         TGFileInfo fi;
         fi.fFileTypes = types;
         fi.SetIniDir(dir);

@@ -798,7 +798,43 @@ TCanvas *CXBayesianFitter::DrawDiagnostics(const char *name, const char *title) 
             h->GetYaxis()->SetLabelSize(0.);
             h->GetYaxis()->SetTickLength(0.);
             h->SetBit(kCanDelete);
+            // round tick values chosen here: with 3 divisions TGaxis often finds none and labels the raw
+            // range ends (e.g. -210310.2); at most 4 labels so long values fit
+            double xbl = 0., xbh = 0., xbw = 0.;
+            int xnb    = 0;
+            THLimitsFinder::Optimize(pmin, pmax, 4, xbl, xbh, xnb, xbw, "");
+            double xfirst = 0., xlast = 0.;
+            int xnt       = 0;
+            if (xbw > 0.)
+            {
+                for (int tries = 0; tries < 3; ++tries)
+                {
+                    xfirst = std::ceil(pmin / xbw - 1e-9) * xbw;
+                    xlast  = std::floor(pmax / xbw + 1e-9) * xbw;
+                    xnt    = int(std::lround((xlast - xfirst) / xbw));
+                    if (xnt <= 3) break;
+                    xbw *= 2.;
+                }
+            }
+            const bool own_xaxis = xbw > 0. && xnt >= 1 && xnt <= 3;
+            if (own_xaxis)
+            {
+                h->GetXaxis()->SetLabelSize(0.);
+                h->GetXaxis()->SetTickLength(0.);
+            }
             h->Draw("hist");
+            if (own_xaxis)
+            {
+                auto *xaxis = new TGaxis(xfirst, 0., xlast, 0., xfirst, xlast, xnt + 500, "N");
+                xaxis->SetLineColor(dark);
+                xaxis->SetLabelColor(dark);
+                xaxis->SetLabelSize(psize);
+                xaxis->SetLabelFont(42);
+                xaxis->SetLabelOffset(0.01);
+                xaxis->SetTickSize(0.03);
+                xaxis->SetBit(kCanDelete);
+                xaxis->Draw();
+            }
             double ymax = h->GetMaximum();
             auto vline  = [&](double x, int style) {
                 auto *l = new TLine(x, 0., x, ymax);
