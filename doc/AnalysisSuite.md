@@ -25,10 +25,11 @@ Use one suite per target nucleus.
 9. [Browsing, editing and refitting](#9-browsing-editing-and-refitting)
 10. [Coverage plot](#10-coverage-plot)
 11. [Energies and the recoil + Doppler correction](#11-energies-and-the-recoil--doppler-correction)
-12. [Suite settings and naming rules](#12-suite-settings-and-naming-rules)
-13. [Files on disk](#13-files-on-disk)
-14. [Limitations](#14-limitations)
-15. [Feature status](#15-feature-status)
+12. [Beam flux](#12-beam-flux)
+13. [Suite settings and naming rules](#13-suite-settings-and-naming-rules)
+14. [Files on disk](#14-files-on-disk)
+15. [Limitations](#15-limitations)
+16. [Feature status](#16-feature-status)
 
 ---
 
@@ -37,7 +38,7 @@ Use one suite per target nucleus.
 | Object | What it is |
 |---|---|
 | **Suite** | One target nucleus. It holds the nuclear mass (shown and entered in atomic mass units, u), settings, runs, detectors, the level scheme and all fits. |
-| **Run** | One beam-energy setting: a name, the beam energy, an optional beam FWHM, the ROOT files used and notes. |
+| **Run** | One beam-energy setting: a name, the beam energy, an optional beam FWHM, the ROOT files used, notes, and optionally its beam flux ([§12](#12-beam-flux)). |
 | **Detector** | One detector (e.g. `C1`, `B3`) and its position: θ (polar angle to the beam axis), φ (azimuth) and an optional distance. |
 | **Detector group** | The detectors summed in one histogram, e.g. `C1+C5` for `c1c5_abE`. A single detector is a group of one. |
 | **Level** | Energy, uncertainty, J^π, a tentative flag and notes, plus optionally the ENSDF adopted level it corresponds to. The ground state (0 keV) is created with the suite. |
@@ -83,7 +84,7 @@ The *Analysis suite* box has four buttons:
   - **Nuclear mass in u**: leave it empty to compute it from the tkn database as `A·u + Δ − Z·mₑ`, i.e. the atomic mass minus the electron masses. For example, 70Ge gives 69.9066940 u (the atomic mass is 69.9242 u). If cubix doesn't know the nucleus, you have to give the mass.
 - **Open**: opens an existing `suite.json`.
 - **Close**: closes the suite. The suite is saved after every change, so closing doesn't lose anything.
-- **Settings**: opens the suite settings (see [§12](#12-suite-settings-and-naming-rules)).
+- **Settings**: opens the suite settings (see [§13](#13-suite-settings-and-naming-rules)).
 
 Only one suite is open at a time. When no suite is open, **Save fit result** in the Peak Fitter behaves as it always has.
 
@@ -338,7 +339,7 @@ Fits not attached to any transition or known line are listed under **Unassigned 
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first.
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. A run's menu also has **Beam flux…** and **Plot gammas/keV** ([§12](#12-beam-flux)).
 
 ---
 
@@ -392,7 +393,63 @@ The choice matters little at 90°, but can reach a few hundredths of a keV at ba
 
 ---
 
-## 12. Suite settings and naming rules
+## 12. Beam flux
+
+For each run, the suite can turn the beam-monitor counts into the number of beam γ rays per keV on target. It stores the result in the run's histogram file.
+
+The calculation:
+
+1. **N_γ = C(E_beam) × M.** M is the beam-monitor (MPAD) count for the run. C(E) is the flux calibration: the number of γ rays recorded by the 100 %-efficient MOLLY detector (background corrected) per monitor count, for a beam with centroid E.
+2. The run's **beam shape** (the unfolded energy distribution of the beam) is scaled so that its integral is N_γ.
+3. **Gammas/keV** = the scaled shape divided by the bin width (keV).
+
+The relative errors of C and M are added in quadrature.
+
+### Flux calibration
+
+There is one calibration per suite. To open it, right-click the suite or the **Runs** folder and choose **Flux calibration…**.
+
+- **Beam monitor:** the monitor's name (default `MPAD`), used in the labels.
+- **Points:** one point per line, `E(keV)  C  [dC]`. **Import points…** reads a text or CSV file with columns E, C and optionally dC, in MeV or keV.
+- **Segments:** one polynomial per line, `Emin  Emax  degree  [label]`, in keV. Use one segment per FEL mirror configuration: C(E) jumps when the mirrors change, so a single polynomial can't follow it. Segments must not overlap.
+- **Fit and plot** fits every segment and draws the points, the curves with their ±1σ bands, the segment boundaries and a star at each run's beam energy.
+
+The polynomials use x = E/MeV.
+
+- **Points with errors:** the fit is weighted, and the plot shows χ²/ν.
+- **Points without errors:** the fit is unweighted. The parameter errors are scaled by the scatter of the points, and the plot shows the relative scatter.
+- **Some points with errors and some without:** the fit is unweighted, with a warning.
+
+A beam energy outside every segment is extrapolated from the nearest segment, with a warning.
+
+### Run flux
+
+Right-click a run and choose **Beam flux…**.
+
+| Field | Source |
+|---|---|
+| Histogram file of the run | One of the run's files; the file open in the file list is proposed. The flux objects are written into it. |
+| Monitor counts and error | Typed in, or **From histogram…**. For a 1D histogram, every bin is summed. For a 2D histogram (Y = channel, X = ADC or energy), the chosen channel's Y bin is summed over all of X. |
+| Run time (s) | Typed in, or **From run_info**: the `run_info/run_time` parameter written by CALib, which is summed wall-clock time without pauses, not live time. cubix says so when only some sub-runs had times. Run time is only used to show the rate (γ/s). |
+| Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. |
+
+**Compute** calculates the flux and writes `flux/gamma_per_keV`. **Plot gammas/keV** draws it. **OK** stores the inputs and results in the suite.
+
+**Your run files are never changed, apart from the `flux/` folder.** cubix adds that folder and replaces only `flux/beam_shape` and `flux/gamma_per_keV` inside it. Nothing else in the file is modified.
+
+**FWHM check.** cubix measures the beam shape's FWHM directly from the histogram, without fitting a function:
+
+- the peak height comes from a parabola through the 5 bins around the maximum;
+- the two half-maximum crossings are interpolated linearly;
+- the centroid is the mean of the shape.
+
+The run's FWHM is **not** replaced. If the two differ by more than the tolerance in the settings (default 5 %), the results show a warning. They also warn if the centroid is far from the run's beam energy.
+
+The run's details pane shows the flux summary: inputs, C(E_beam), N_γ, the rate, the measured centroid and FWHM, and any warnings.
+
+---
+
+## 13. Suite settings and naming rules
 
 The **Settings** button opens these fields:
 
@@ -407,6 +464,7 @@ The **Settings** button opens these fields:
 | Transition suggestion tolerance (keV) | 2 | Window for pre-selecting a transition or known line in the save dialog, and an ENSDF level in a new transition. |
 | Half-width of a fit started from a marker (keV) | 8 | Fit range around a marker's expected position, used when the suite has no earlier fit of that peak. |
 | Beam FWHM when a run has none (% of the beam energy) | 3 | Beam window E_beam ± 2·FWHM: branch markers; its top is the upper limit for markers, suggested transitions and ENSDF levels. |
+| Warn when the beam-shape FWHM differs from the run's by more than (%) | 5 | Tolerance of the FWHM check in [§12](#12-beam-flux). |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
 
@@ -414,7 +472,7 @@ If your histograms are named differently, change the two detector regular expres
 
 ---
 
-## 13. Files on disk
+## 14. Files on disk
 
 A suite is one folder:
 
@@ -424,26 +482,29 @@ MySuite/
 └── fits.root      snapshot of each fit: obs<ID>_hist, obs<ID>_fit, obs<ID>_bkg, obs<ID>_peak
 ```
 
+The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape` and `gamma_per_keV` (see [§12](#12-beam-flux)).
+
 - `suite.json` is human-readable and written atomically: a temporary file is renamed over the old one, so a crash cannot leave a half-written file.
 - The mass is stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading).
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the known lines. Each fit has a `peak_type` and a `known_line` id (−1 for none).
+- `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances. Each run has a `flux` object with its inputs and results.
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
 
 ---
 
-## 14. Limitations
+## 15. Limitations
 
 - Uncertainties are **statistical only**. Energy-calibration uncertainty isn't added yet.
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
-- The beam flux isn't part of the suite; it is handled separately.
+- The flux error includes only the errors of C(E) and of the monitor counts. The beam shape is treated as exact.
 
 ---
 
-## 15. Feature status
+## 16. Feature status
 
 | Feature | Status |
 |---|---|
@@ -461,6 +522,7 @@ MySuite/
 | Branch markers: possible decays of a level (beam window or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
 | C3: peak types (SE, DE, sum) attached to their transition, known lines (background, calibration), calibration check | ✅ Phase 2 |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
+| Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check | ✅ |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*

@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "CXSuiteFlux.h"
+
 class TH1;
 class TGraph;
 
@@ -88,6 +90,7 @@ struct CXSuiteSettings
     double marker_fit_halfwidth = 8.; ///< keV, half-width of the fit range started from a spectrum marker (no previous fit)
     double beam_fwhm_rel = 0.03;      ///< relative beam FWHM used when a run has none (branch markers: levels within E_beam +- FWHM)
     bool apply_recoil       = true;  ///< recoil + Doppler correction of the level energies
+    double flux_fwhm_tolerance = 0.05; ///< relative difference between the measured and the given beam FWHM that is flagged
 };
 
 struct CXSuiteRun
@@ -98,6 +101,7 @@ struct CXSuiteRun
     double beam_fwhm   = 0.; ///< keV, 0 = unknown
     std::vector<std::string> files;
     std::string notes;
+    CXRunFlux flux; ///< beam flux (monitor counts, run time, beam shape and the gammas per keV)
 };
 
 struct CXSuiteDetector
@@ -192,6 +196,7 @@ class CXAnalysisSuite
     std::vector<CXSuiteTransition> fTransitions;
     std::vector<CXSuiteObservation> fObservations;
     std::vector<CXSuiteKnownLine> fKnownLines;
+    CXFluxCalibration fFluxCalibration; ///< gammas per beam-monitor count as a function of the beam energy
 
     int fNextRunId = 0, fNextLevelId = 0, fNextTransitionId = 0, fNextObservationId = 0, fNextKnownLineId = 0;
 
@@ -287,6 +292,12 @@ class CXAnalysisSuite
     std::string RunLabel(int run_id);
     std::string KnownLineLabel(int line_id);       ///< "40K 1460.82"
     std::string ObservationTargetLabel(int obs_id); ///< transition or known line, with the peak type
+
+    // ---- beam flux
+    /// Histogram file of a run for the flux objects: preferred if it belongs to the run, else its first file
+    std::string GetRunFluxFile(const CXSuiteRun &run, const std::string &preferred = "") const;
+    /// Computes the flux of a run (CXFlux::Compute with the suite calibration and FWHM tolerance)
+    bool ComputeRunFlux(int run_id, std::string &error);
 
     // ---- ROOT snapshots of the fits (fits.root)
     bool WriteSnapshot(int obs_id, TH1 *hist, TGraph *total, TGraph *background, TGraph *peak) const;

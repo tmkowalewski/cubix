@@ -284,6 +284,8 @@ public:
     void PopUpEval2DBackground(TObject *c);
 
     void OpenFile(TString filename);
+    //! ROOT file shown in the file list (absolute path), empty if none
+    TString GetCurrentFileName();
 
     //! Selected pad, or nullptr if the cached pad no longer belongs to an open canvas
     TVirtualPad *GetSelectedPad();

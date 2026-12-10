@@ -2224,6 +2224,11 @@ void CXMainWindow::OpenFile(TString filename)
     fFileList->DisplayFile(filename);
 }
 
+TString CXMainWindow::GetCurrentFileName()
+{
+    return fFileList ? fFileList->GetCurrentFileName() : TString();
+}
+
 void CXMainWindow::load_tkn_db()
 {
     glog.set_warnings(false);

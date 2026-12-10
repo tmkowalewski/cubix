@@ -180,6 +180,9 @@ class CXSuiteManager : public TGVerticalFrame
 
     // ---- dialogs (return false when cancelled)
     Bool_t EditRun(int run_id);
+    void EditFluxCalibration();
+    void EditRunFlux(int run_id);
+    void PlotRunFlux(int run_id);
     Bool_t EditDetector(const std::string &name, Bool_t is_new);
     Bool_t EditLevel(int level_id);
     Bool_t EditTransition(int transition_id);

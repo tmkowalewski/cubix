@@ -51,6 +51,111 @@ namespace
 
     // ------------------------------------------------------------------ JSON conversions
 
+    json ToJSON(const CXRunFlux &f)
+    {
+        return json{{"monitor_mode", f.monitor_mode},
+                    {"monitor_counts", f.monitor_counts},
+                    {"monitor_err", f.monitor_err},
+                    {"monitor_file", f.monitor_file},
+                    {"monitor_hist", f.monitor_hist},
+                    {"monitor_channel", f.monitor_channel},
+                    {"time_mode", f.time_mode},
+                    {"run_time_s", f.run_time},
+                    {"time_file", f.time_file},
+                    {"shape_file", f.shape_file},
+                    {"shape_hist", f.shape_hist},
+                    {"shape_energy_unit_keV", f.shape_energy_unit},
+                    {"run_file", f.run_file},
+                    {"computed", f.computed},
+                    {"conversion", f.conversion},
+                    {"conversion_err", f.conversion_err},
+                    {"n_gamma", f.n_gamma},
+                    {"n_gamma_err", f.n_gamma_err},
+                    {"shape_centroid_keV", f.shape_centroid},
+                    {"shape_fwhm_keV", f.shape_fwhm},
+                    {"computed_at", f.computed_at},
+                    {"warnings", f.warnings}};
+    }
+
+    CXRunFlux RunFluxFromJSON(const json &j)
+    {
+        CXRunFlux f;
+        f.monitor_mode      = j.value("monitor_mode", f.monitor_mode);
+        f.monitor_counts    = j.value("monitor_counts", 0.);
+        f.monitor_err       = j.value("monitor_err", 0.);
+        f.monitor_file      = j.value("monitor_file", string());
+        f.monitor_hist      = j.value("monitor_hist", string());
+        f.monitor_channel   = j.value("monitor_channel", 0.);
+        f.time_mode         = j.value("time_mode", f.time_mode);
+        f.run_time          = j.value("run_time_s", 0.);
+        f.time_file         = j.value("time_file", string());
+        f.shape_file        = j.value("shape_file", string());
+        f.shape_hist        = j.value("shape_hist", string());
+        f.shape_energy_unit = j.value("shape_energy_unit_keV", 1.);
+        f.run_file          = j.value("run_file", string());
+        f.computed          = j.value("computed", false);
+        f.conversion        = j.value("conversion", 0.);
+        f.conversion_err    = j.value("conversion_err", 0.);
+        f.n_gamma           = j.value("n_gamma", 0.);
+        f.n_gamma_err       = j.value("n_gamma_err", 0.);
+        f.shape_centroid    = j.value("shape_centroid_keV", 0.);
+        f.shape_fwhm        = j.value("shape_fwhm_keV", 0.);
+        f.computed_at       = j.value("computed_at", string());
+        f.warnings          = j.value("warnings", string());
+        return f;
+    }
+
+    json ToJSON(const CXFluxCalibration &c)
+    {
+        json pts = json::array(), segs = json::array();
+        for (auto &p : c.points) pts.push_back(json{{"energy_keV", p.energy}, {"value", p.value}, {"error", p.error}});
+        for (auto &s : c.segments)
+            segs.push_back(json{{"emin_keV", s.emin},
+                                {"emax_keV", s.emax},
+                                {"degree", s.degree},
+                                {"label", s.label},
+                                {"fitted", s.fitted},
+                                {"params", s.params},
+                                {"cov", s.cov},
+                                {"chi2", s.chi2},
+                                {"ndf", s.ndf},
+                                {"npoints", s.npoints},
+                                {"weighted", s.weighted},
+                                {"rel_rms", s.rel_rms}});
+        return json{{"monitor", c.monitor},
+                    {"notes", c.notes},
+                    {"units", "value: gammas per monitor count; polynomials in x = E / 1000 (MeV)"},
+                    {"points", pts},
+                    {"segments", segs}};
+    }
+
+    CXFluxCalibration FluxCalibrationFromJSON(const json &j)
+    {
+        CXFluxCalibration c;
+        c.monitor = j.value("monitor", c.monitor);
+        c.notes   = j.value("notes", string());
+        for (auto &jp : j.value("points", json::array()))
+            c.points.push_back(CXFluxCalPoint{jp.value("energy_keV", 0.), jp.value("value", 0.), jp.value("error", 0.)});
+        for (auto &js : j.value("segments", json::array()))
+        {
+            CXFluxCalSegment s;
+            s.emin    = js.value("emin_keV", 0.);
+            s.emax    = js.value("emax_keV", 0.);
+            s.degree  = js.value("degree", 1);
+            s.label   = js.value("label", string());
+            s.fitted  = js.value("fitted", false);
+            if (js.contains("params")) s.params = js["params"].get<vector<double>>();
+            if (js.contains("cov")) s.cov = js["cov"].get<vector<double>>();
+            s.chi2    = js.value("chi2", 0.);
+            s.ndf     = js.value("ndf", 0);
+            s.npoints = js.value("npoints", 0);
+            s.weighted = js.value("weighted", false);
+            s.rel_rms  = js.value("rel_rms", 0.);
+            c.segments.push_back(s);
+        }
+        return c;
+    }
+
     json ToJSON(const CXFitSettings &s)
     {
         return json{{"use_lt", s.use_lt},
@@ -382,6 +487,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             s->fSettings.marker_fit_halfwidth = js.value("marker_fit_halfwidth_keV", s->fSettings.marker_fit_halfwidth);
             s->fSettings.beam_fwhm_rel        = js.value("beam_fwhm_rel", s->fSettings.beam_fwhm_rel);
             s->fSettings.apply_recoil         = js.value("apply_recoil", s->fSettings.apply_recoil);
+            s->fSettings.flux_fwhm_tolerance  = js.value("flux_fwhm_tolerance", s->fSettings.flux_fwhm_tolerance);
         }
 
         for (auto &jr : j.value("runs", json::array()))
@@ -393,8 +499,10 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             r.beam_fwhm   = jr.value("beam_fwhm_keV", 0.);
             if (jr.contains("files")) r.files = jr["files"].get<vector<string>>();
             r.notes = jr.value("notes", string());
+            if (jr.contains("flux")) r.flux = RunFluxFromJSON(jr["flux"]);
             s->fRuns.push_back(r);
         }
+        if (j.contains("flux_calibration")) s->fFluxCalibration = FluxCalibrationFromJSON(j["flux_calibration"]);
         for (auto &jd : j.value("detectors", json::array()))
         {
             CXSuiteDetector d;
@@ -502,7 +610,8 @@ bool CXAnalysisSuite::Save(string &error) const
                          {"match_tolerance_keV", fSettings.match_tolerance},
                          {"marker_fit_halfwidth_keV", fSettings.marker_fit_halfwidth},
                          {"beam_fwhm_rel", fSettings.beam_fwhm_rel},
-                         {"apply_recoil", fSettings.apply_recoil}};
+                         {"apply_recoil", fSettings.apply_recoil},
+                         {"flux_fwhm_tolerance", fSettings.flux_fwhm_tolerance}};
 
     json runs = json::array();
     for (auto &r : fRuns)
@@ -511,8 +620,10 @@ bool CXAnalysisSuite::Save(string &error) const
                             {"beam_energy_keV", r.beam_energy},
                             {"beam_fwhm_keV", r.beam_fwhm},
                             {"files", r.files},
-                            {"notes", r.notes}});
+                            {"notes", r.notes},
+                            {"flux", ToJSON(r.flux)}});
     j["runs"] = runs;
+    if (!fFluxCalibration.Empty() || !fFluxCalibration.segments.empty()) j["flux_calibration"] = ToJSON(fFluxCalibration);
 
     json dets = json::array();
     for (auto &d : fDetectors)
@@ -1306,6 +1417,31 @@ string CXAnalysisSuite::RunLabel(int run_id)
     auto *r = GetRun(run_id);
     if (r == nullptr) return "?";
     return r->name;
+}
+
+// ====================================================================== beam flux
+
+string CXAnalysisSuite::GetRunFluxFile(const CXSuiteRun &run, const string &preferred) const
+{
+    if (!preferred.empty())
+        for (auto &f : run.files)
+            if (f == preferred) return f;
+    if (!run.flux.run_file.empty()) return run.flux.run_file;
+    return run.files.empty() ? string() : run.files.front();
+}
+
+bool CXAnalysisSuite::ComputeRunFlux(int run_id, string &error)
+{
+    auto *r = GetRun(run_id);
+    if (r == nullptr)
+    {
+        error = "unknown run";
+        return false;
+    }
+    if (!CXFlux::Compute(r->flux, fFluxCalibration, r->beam_energy, r->beam_fwhm, fSettings.flux_fwhm_tolerance, error))
+        return false;
+    r->flux.computed_at = Now();
+    return true;
 }
 
 // ====================================================================== snapshots

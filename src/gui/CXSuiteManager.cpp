@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -38,6 +39,8 @@
 #include "CXBashColor.h"
 #include "CXDialogBox.h"
 #include "CXFit.h"
+#include "CXFluxCalibrationDialog.h"
+#include "CXRunFluxDialog.h"
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
 #include "CXNRFKinematics.h"
@@ -75,7 +78,10 @@ namespace
         kM_LineAdd,
         kM_LineCommon,
         kM_LineEdit,
-        kM_LineDelete
+        kM_LineDelete,
+        kM_FluxCalibration,
+        kM_RunFlux,
+        kM_RunFluxPlot
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -452,6 +458,7 @@ void CXSuiteManager::EditSettings()
     TString tolerance = Form("%g", s.match_tolerance);
     TString halfwidth = Form("%g", s.marker_fit_halfwidth);
     TString beamfwhm  = Form("%g", 100. * s.beam_fwhm_rel);
+    TString fluxtol   = Form("%g", 100. * s.flux_fwhm_tolerance);
     TString recoil    = s.apply_recoil ? "yes" : "no";
     TString notes     = fSuite->fNotes;
 
@@ -465,6 +472,7 @@ void CXSuiteManager::EditSettings()
     diag->Add("Transition suggestion tolerance (keV)", tolerance);
     diag->Add("Half-width of a fit started from a marker (keV)", halfwidth);
     diag->Add("Beam FWHM when a run has none (% of the beam energy)", beamfwhm);
+    diag->Add("Warn when the beam-shape FWHM differs from the run's by more than (%)", fluxtol);
     diag->AddCombo("Recoil + Doppler correction of the level energies", recoil, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
@@ -483,6 +491,7 @@ void CXSuiteManager::EditSettings()
         }
     }
     double M = fSuite->fMass, u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth, bf = 100. * s.beam_fwhm_rel;
+    double ft = 100. * s.flux_fwhm_tolerance;
     if (mass != mass_ini)
     {
         if (!ParseDouble(mass, M) || M <= 0.)
@@ -492,7 +501,8 @@ void CXSuiteManager::EditSettings()
         }
         M = CXAnalysisSuite::MassFromU(M);
     }
-    if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0. || !ParseDouble(beamfwhm, bf) || bf <= 0.)
+    if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0. || !ParseDouble(beamfwhm, bf) || bf <= 0. ||
+        !ParseDouble(fluxtol, ft) || ft <= 0.)
     {
         gbash_color->ErrorMessage("Invalid number in the settings, nothing changed");
         return;
@@ -518,6 +528,7 @@ void CXSuiteManager::EditSettings()
     s.match_tolerance       = tol;
     s.marker_fit_halfwidth  = hw;
     s.beam_fwhm_rel         = bf / 100.;
+    s.flux_fwhm_tolerance   = ft / 100.;
     s.apply_recoil          = (recoil == "yes");
     UpdateLabels();
     Commit();
@@ -744,6 +755,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         s << "\nFiles:\n";
         for (auto &f : r->files) s << "  " << f << "\n";
         if (!r->notes.empty()) s << "Notes: " << r->notes << "\n";
+        s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor);
         break;
     }
     case kDetectorItem:
@@ -926,10 +938,14 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddEntry("Add run...", kM_AddRun);
         m->AddEntry("Add detector...", kM_AddDetector);
         m->AddEntry("Add level...", kM_AddLevel);
+        m->AddEntry("Flux calibration...", kM_FluxCalibration);
         m->AddSeparator();
         m->AddEntry("Close suite", kM_SuiteClose);
         break;
-    case kRunsFolder: m->AddEntry("Add run...", kM_AddRun); break;
+    case kRunsFolder:
+        m->AddEntry("Add run...", kM_AddRun);
+        m->AddEntry("Flux calibration...", kM_FluxCalibration);
+        break;
     case kDetectorsFolder: m->AddEntry("Add detector...", kM_AddDetector); break;
     case kLevelsFolder: m->AddEntry("Add level...", kM_AddLevel); break;
     case kKnownLinesFolder:
@@ -943,6 +959,15 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         break;
     case kRunItem:
         m->AddEntry("Edit run...", kM_RunEdit);
+        m->AddEntry("Beam flux...", kM_RunFlux);
+        m->AddEntry("Plot gammas/keV", kM_RunFluxPlot);
+        {
+            auto *r = fSuite->GetRun(ref->id);
+            if (r == nullptr || !r->flux.computed)
+            {
+                m->DisableEntry(kM_RunFluxPlot);
+            }
+        }
         m->AddEntry("Delete run and its fits", kM_RunDelete);
         break;
     case kDetectorItem:
@@ -1008,6 +1033,9 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     {
     case kM_SuiteSettings: EditSettings(); return;
     case kM_SuiteClose: CloseSuite(); return;
+    case kM_FluxCalibration: EditFluxCalibration(); return;
+    case kM_RunFlux: EditRunFlux(target.id); return;
+    case kM_RunFluxPlot: PlotRunFlux(target.id); return;
     case kM_AddRun: AddRun(); return;
     case kM_AddDetector: AddDetector(); return;
     case kM_AddLevel: AddLevel(); return;
@@ -2622,4 +2650,58 @@ void CXSuiteManager::DrawCoverage()
     caption->Draw();
     c->Modified();
     c->Update();
+}
+
+// ====================================================================== beam flux
+
+void CXSuiteManager::EditFluxCalibration()
+{
+    if (fSuite == nullptr) return;
+    vector<double> energies;
+    for (auto &r : fSuite->fRuns) energies.push_back(r.beam_energy);
+    CXFluxCalibration cal = fSuite->fFluxCalibration;
+    Bool_t ok = kFALSE;
+    new CXFluxCalibrationDialog(DialogParent(), &cal, energies, &ok);
+    if (!ok) return;
+    fSuite->fFluxCalibration = cal;
+    Commit();
+}
+
+void CXSuiteManager::EditRunFlux(int run_id)
+{
+    auto *r = fSuite ? fSuite->GetRun(run_id) : nullptr;
+    if (r == nullptr) return;
+    CXRunFluxDialog::RunInfo info;
+    info.name        = r->name;
+    info.beam_energy = r->beam_energy;
+    info.beam_fwhm   = r->beam_fwhm;
+    info.files       = r->files;
+    if (fMainWindow) info.preferred_file = fMainWindow->GetCurrentFileName().Data();
+
+    CXRunFlux flux = r->flux;
+    Bool_t ok      = kFALSE;
+    new CXRunFluxDialog(DialogParent(), info, fSuite->fFluxCalibration, fSuite->fSettings.flux_fwhm_tolerance, &flux,
+                        &ok);
+
+    // the dialog may have added objects to the run file (even when cancelled): refresh the file list showing it
+    if (fMainWindow && !flux.run_file.empty() && fMainWindow->GetCurrentFileName() == flux.run_file.c_str())
+        fMainWindow->OpenFile(flux.run_file.c_str());
+    if (!ok) return;
+    r        = fSuite->GetRun(run_id);
+    r->flux  = flux;
+    Commit();
+}
+
+void CXSuiteManager::PlotRunFlux(int run_id)
+{
+    auto *r = fSuite ? fSuite->GetRun(run_id) : nullptr;
+    if (r == nullptr) return;
+    TH1 *g = r->flux.HasShape() ? CXFlux::ReadRunObject(r->flux.run_file, CXFlux::kGammaPerKeV) : nullptr;
+    if (g == nullptr)
+    {
+        gbash_color->ErrorMessage(Form("Run %s: no %s/%s in its run file; compute the beam flux first", r->name.c_str(),
+                                       CXFlux::kDirectory, CXFlux::kGammaPerKeV));
+        return;
+    }
+    CXFlux::DrawGammaPerKeV(g, "Beam flux, run " + r->name, r->beam_energy, r->flux);
 }
