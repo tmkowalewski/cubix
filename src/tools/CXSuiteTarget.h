@@ -122,7 +122,7 @@ namespace CXTarget
 
     //! Text of the target and its result, for the suite browser
     std::string Summary(const CXSuiteTarget &target);
-    //! "(1.234 +- 0.012)e+20"
+    //! value(error) as elsewhere in the suite, two digits on the error: "20.00(10)", "3.665(42)e+19"
     std::string FormatValue(double value, double error);
     //! Draws the posterior of the areal density (recomputed) in a canvas
     void DrawPosterior(const CXSuiteTarget &target, const CXIsotopeProvider &provider = {});

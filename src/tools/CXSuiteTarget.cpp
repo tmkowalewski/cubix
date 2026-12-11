@@ -630,16 +630,22 @@ string CXTarget::FormatValue(double v, double e)
 {
     if (!isfinite(v)) return "nan";
     if (!(e > 1e-9 * fabs(v))) return Form("%.6g", v); // exact (an error below 1e-9 is rounding noise of the draws)
-    int ev  = v != 0. ? (int)floor(log10(fabs(v))) : 0;
-    int ee  = (int)floor(log10(e));
-    if (ev >= -2 && ev <= 4)
+    // very large or small values: mantissa and exponent, 3.665(42)e+19
+    int ev    = v != 0. ? (int)floor(log10(fabs(v))) : (int)floor(log10(e));
+    bool sci  = ev < -2 || ev > 4;
+    double sc = sci ? pow(10., ev) : 1.;
+    double vm = v / sc, em = e / sc;
+    // as elsewhere in the suite: value(error), two significant digits on the error
+    int dec = min(8, (int)max(0., -floor(log10(em)) + 1.));
+    long ed = lround(em * pow(10., dec));
+    if (ed >= 100 && dec > 0)
     {
-        int dec = max(0, 1 - ee);
-        return Form("%.*f +- %.*f", dec, v, dec, e);
+        dec--;
+        ed = lround(em * pow(10., dec));
     }
-    int dec    = max(0, min(8, ev - ee + 1));
-    double sc  = pow(10., ev);
-    return Form("(%.*f +- %.*f)e%+03d", dec, v / sc, dec, e / sc, ev);
+    TString out = Form("%.*f(%ld)", dec, vm, ed);
+    if (sci) out += Form("e%+03d", ev);
+    return out.Data();
 }
 
 string CXTarget::Summary(const CXSuiteTarget &t)
@@ -651,8 +657,7 @@ string CXTarget::Summary(const CXSuiteTarget &t)
       << "Composition:";
     for (auto &e : t.elements)
     {
-        s << "  " << e.symbol << " " << Number(e.count);
-        if (e.count_err > 0.) s << " +- " << Number(e.count_err);
+        s << "  " << e.symbol << " " << (e.count_err > 0. ? FormatValue(e.count, e.count_err) : Number(e.count));
     }
     s << "\nIsotopic composition (atom %):\n";
     for (auto &e : t.elements)
@@ -664,8 +669,8 @@ string CXTarget::Summary(const CXSuiteTarget &t)
             for (size_t i = 0; i < e.isotopes.size(); i++)
             {
                 auto &iso = e.isotopes[i];
-                s << (i ? ", " : "") << iso.A << e.symbol << " " << Number(iso.percent);
-                if (iso.percent_err > 0.) s << " +- " << Number(iso.percent_err);
+                s << (i ? ", " : "") << iso.A << e.symbol << " "
+                  << (iso.percent_err > 0. ? FormatValue(iso.percent, iso.percent_err) : Number(iso.percent));
             }
         s << "\n";
     }
@@ -732,8 +737,7 @@ void CXTarget::DrawPosterior(const CXSuiteTarget &target, const CXIsotopeProvide
     vline(r.lo, 2);
     vline(r.hi, 2);
     TString msd = FormatValue(r.mean, r.sd).c_str();
-    msd.ReplaceAll("+-", "#pm");
-    auto *txt = new TLatex(0.13, 0.85, Form("#splitline{mean #pm sd: %s /mm^{2}}{%.4g %% credible interval: [%.4g, %.4g]}",
+    auto *txt   = new TLatex(0.13, 0.85, Form("#splitline{mean(sd): %s /mm^{2}}{%.4g %% credible interval: [%.4g, %.4g]}",
                                             msd.Data(), 100. * r.cl, r.lo, r.hi));
     txt->SetNDC();
     txt->SetTextSize(0.035);

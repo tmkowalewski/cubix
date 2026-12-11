@@ -533,7 +533,7 @@ The posterior of the inputs is then known in closed form, and cubix samples it d
 
 The areal density is computed for each draw, which gives its posterior. cubix reports:
 
-- the posterior **mean ± standard deviation** (the value shown in the tree);
+- the posterior **mean and standard deviation** (the value shown in the tree), written `value(error)` as elsewhere in the suite, with two digits on the error and the exponent last: `3.665(42)e+19` means (3.665 ± 0.042) × 10¹⁹;
 - the **median** and the **68.27 % central credible interval**.
 
 200 000 draws take well under a second. The random seed is fixed, so the same inputs always give the same result.
