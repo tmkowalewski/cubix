@@ -51,6 +51,91 @@ namespace
 
     // ------------------------------------------------------------------ JSON conversions
 
+    json ToJSON(const CXSuiteTarget &t)
+    {
+        json elements = json::array();
+        for (auto &e : t.elements)
+        {
+            json isotopes = json::array();
+            for (auto &i : e.isotopes) isotopes.push_back(json{{"A", i.A}, {"percent", i.percent}, {"percent_err", i.percent_err}});
+            elements.push_back(json{{"symbol", e.symbol}, {"count", e.count}, {"count_err", e.count_err}, {"isotopes", isotopes}});
+        }
+        json j{{"id", t.id},
+               {"name", t.name},
+               {"diameter_mm", t.diameter},
+               {"diameter_err_mm", t.diameter_err},
+               {"mass_g", t.mass},
+               {"mass_err_g", t.mass_err},
+               {"elements", elements},
+               {"isotope", t.isotope},
+               {"notes", t.notes}};
+        const auto &r = t.result;
+        // posterior summary, kept so that the suite opens without recomputing (and readable)
+        if (r.computed)
+            j["areal_density"] = json{{"isotope", r.isotope},
+                                      {"mean_per_mm2", r.mean},
+                                      {"sd_per_mm2", r.sd},
+                                      {"median_per_mm2", r.median},
+                                      {"interval_per_mm2", {r.lo, r.hi}},
+                                      {"credible_level", r.cl},
+                                      {"samples", r.samples},
+                                      {"molar_mass_g_per_mol", {r.molar_mass, r.molar_mass_err}},
+                                      {"isotope_percent", {r.fraction, r.fraction_err}},
+                                      {"isotope_atoms", {r.atoms, r.atoms_err}},
+                                      {"notes", r.notes},
+                                      {"date", r.date}};
+        return j;
+    }
+
+    CXSuiteTarget TargetFromJSON(const json &j)
+    {
+        CXSuiteTarget t;
+        t.id           = j.value("id", -1);
+        t.name         = j.value("name", string());
+        t.diameter     = j.value("diameter_mm", 0.);
+        t.diameter_err = j.value("diameter_err_mm", 0.);
+        t.mass         = j.value("mass_g", 0.);
+        t.mass_err     = j.value("mass_err_g", 0.);
+        t.isotope      = j.value("isotope", string());
+        t.notes        = j.value("notes", string());
+        for (auto &je : j.value("elements", json::array()))
+        {
+            CXTargetElement e;
+            e.symbol    = je.value("symbol", string());
+            e.count     = je.value("count", 1.);
+            e.count_err = je.value("count_err", 0.);
+            for (auto &ji : je.value("isotopes", json::array()))
+                e.isotopes.push_back({ji.value("A", 0), ji.value("percent", 0.), ji.value("percent_err", 0.)});
+            t.elements.push_back(e);
+        }
+        if (j.contains("areal_density"))
+        {
+            auto &a  = j["areal_density"];
+            auto &r  = t.result;
+            auto two = [&a](const char *key, double &v, double &e) {
+                if (a.contains(key) && a[key].is_array() && a[key].size() == 2)
+                {
+                    v = a[key][0].get<double>();
+                    e = a[key][1].get<double>();
+                }
+            };
+            r.computed = true;
+            r.isotope  = a.value("isotope", string());
+            r.mean     = a.value("mean_per_mm2", 0.);
+            r.sd       = a.value("sd_per_mm2", 0.);
+            r.median   = a.value("median_per_mm2", 0.);
+            two("interval_per_mm2", r.lo, r.hi);
+            r.cl      = a.value("credible_level", r.cl);
+            r.samples = a.value("samples", 0);
+            two("molar_mass_g_per_mol", r.molar_mass, r.molar_mass_err);
+            two("isotope_percent", r.fraction, r.fraction_err);
+            two("isotope_atoms", r.atoms, r.atoms_err);
+            if (a.contains("notes")) r.notes = a["notes"].get<vector<string>>();
+            r.date = a.value("date", string());
+        }
+        return t;
+    }
+
     json ToJSON(const CXRunFlux &f)
     {
         return json{{"monitor_mode", f.monitor_mode},
@@ -525,8 +610,10 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             if (jr.contains("files")) r.files = jr["files"].get<vector<string>>();
             r.notes = jr.value("notes", string());
             if (jr.contains("flux")) r.flux = RunFluxFromJSON(jr["flux"]);
+            r.target_id = jr.value("target", -1);
             s->fRuns.push_back(r);
         }
+        for (auto &jt : j.value("targets", json::array())) s->fTargets.push_back(TargetFromJSON(jt));
         if (j.contains("flux_calibration")) s->fFluxCalibration = FluxCalibrationFromJSON(j["flux_calibration"]);
         for (auto &jd : j.value("detectors", json::array()))
         {
@@ -610,6 +697,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
     for (auto &t : s->fTransitions) s->fNextTransitionId = max(s->fNextTransitionId, t.id + 1);
     for (auto &o : s->fObservations) s->fNextObservationId = max(s->fNextObservationId, o.id + 1);
     for (auto &k : s->fKnownLines) s->fNextKnownLineId = max(s->fNextKnownLineId, k.id + 1);
+    for (auto &t : s->fTargets) s->fNextTargetId = max(s->fNextTargetId, t.id + 1);
 
     s->Recompute();
     return s;
@@ -646,8 +734,12 @@ bool CXAnalysisSuite::Save(string &error) const
                             {"beam_fwhm_keV", r.beam_fwhm},
                             {"files", r.files},
                             {"notes", r.notes},
-                            {"flux", ToJSON(r.flux)}});
+                            {"flux", ToJSON(r.flux)},
+                            {"target", r.target_id}});
     j["runs"] = runs;
+    json targets = json::array();
+    for (auto &t : fTargets) targets.push_back(ToJSON(t));
+    j["targets"] = targets;
     if (!fFluxCalibration.Empty() || !fFluxCalibration.segments.empty()) j["flux_calibration"] = ToJSON(fFluxCalibration);
 
     json dets = json::array();
@@ -760,6 +852,20 @@ CXSuiteRun *CXAnalysisSuite::GetRun(int id)
 {
     for (auto &r : fRuns)
         if (r.id == id) return &r;
+    return nullptr;
+}
+
+CXSuiteTarget *CXAnalysisSuite::GetTarget(int id)
+{
+    for (auto &t : fTargets)
+        if (t.id == id) return &t;
+    return nullptr;
+}
+
+CXSuiteTarget *CXAnalysisSuite::GetTargetByName(const string &name)
+{
+    for (auto &t : fTargets)
+        if (t.name == name) return &t;
     return nullptr;
 }
 
@@ -1040,6 +1146,29 @@ void CXAnalysisSuite::RemoveRun(int id)
         if (o.run_id == id) obs.push_back(o.id);
     for (int o : obs) RemoveObservation(o);
     fRuns.erase(remove_if(fRuns.begin(), fRuns.end(), [id](const CXSuiteRun &r) { return r.id == id; }), fRuns.end());
+}
+
+CXSuiteTarget &CXAnalysisSuite::AddTarget(const CXSuiteTarget &target)
+{
+    CXSuiteTarget t = target;
+    t.id            = fNextTargetId++;
+    fTargets.push_back(t);
+    return fTargets.back();
+}
+
+void CXAnalysisSuite::RemoveTarget(int id)
+{
+    for (auto &r : fRuns)
+        if (r.target_id == id) r.target_id = -1;
+    fTargets.erase(remove_if(fTargets.begin(), fTargets.end(), [id](const CXSuiteTarget &t) { return t.id == id; }), fTargets.end());
+}
+
+vector<int> CXAnalysisSuite::GetRunsOfTarget(int target_id) const
+{
+    vector<int> v;
+    for (auto &r : fRuns)
+        if (r.target_id == target_id) v.push_back(r.id);
+    return v;
 }
 
 void CXAnalysisSuite::RemoveDetector(const string &name)

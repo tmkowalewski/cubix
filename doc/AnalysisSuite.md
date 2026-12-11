@@ -26,10 +26,11 @@ Use one suite per target nucleus.
 10. [Coverage plot](#10-coverage-plot)
 11. [Energies and the recoil + Doppler correction](#11-energies-and-the-recoil--doppler-correction)
 12. [Beam flux](#12-beam-flux)
-13. [Suite settings and naming rules](#13-suite-settings-and-naming-rules)
-14. [Files on disk](#14-files-on-disk)
-15. [Limitations](#15-limitations)
-16. [Feature status](#16-feature-status)
+13. [Targets and areal density](#13-targets-and-areal-density)
+14. [Suite settings and naming rules](#14-suite-settings-and-naming-rules)
+15. [Files on disk](#15-files-on-disk)
+16. [Limitations](#16-limitations)
+17. [Feature status](#17-feature-status)
 
 ---
 
@@ -38,7 +39,8 @@ Use one suite per target nucleus.
 | Object | What it is |
 |---|---|
 | **Suite** | One target nucleus. It holds the nuclear mass (shown and entered in atomic mass units, u), settings, runs, detectors, the level scheme and all fits. |
-| **Run** | One beam-energy setting: a name, the beam energy, an optional beam FWHM, the ROOT files used, notes, and optionally its beam flux ([§12](#12-beam-flux)). |
+| **Run** | One beam-energy setting: a name, the beam energy, an optional beam FWHM, the ROOT files used, the target in the beam, notes, and optionally its beam flux ([§12](#12-beam-flux)). |
+| **Target** | A physical target disc: diameter, mass, chemical composition and isotopic composition, each with an uncertainty. It gives the areal density of an isotope of interest ([§13](#13-targets-and-areal-density)). |
 | **Detector** | One detector (e.g. `C1`, `B3`) and its position: θ (polar angle to the beam axis), φ (azimuth) and an optional distance. |
 | **Detector group** | The detectors summed in one histogram, e.g. `C1+C5` for `c1c5_abE`. A single detector is a group of one. |
 | **Level** | Energy, uncertainty, J^π, a tentative flag and notes, plus optionally the ENSDF adopted level it corresponds to. The ground state (0 keV) is created with the suite. |
@@ -84,7 +86,7 @@ The *Analysis suite* box has four buttons:
   - **Nuclear mass in u**: leave it empty to compute it from the tkn database as `A·u + Δ − Z·mₑ`, i.e. the atomic mass minus the electron masses. For example, 70Ge gives 69.9066940 u (the atomic mass is 69.9242 u). If cubix doesn't know the nucleus, you have to give the mass.
 - **Open**: opens an existing `suite.json`.
 - **Close**: closes the suite. The suite is saved after every change, so closing doesn't lose anything.
-- **Settings**: opens the suite settings (see [§13](#13-suite-settings-and-naming-rules)).
+- **Settings**: opens the suite settings (see [§14](#14-suite-settings-and-naming-rules)).
 
 Only one suite is open at a time. When no suite is open, **Save fit result** in the Peak Fitter behaves as it always has.
 
@@ -102,6 +104,7 @@ Runs and detectors are usually created on the fly while you save fits (see [§5]
 | Beam energy (keV) | Used to recognize which run a file belongs to. |
 | Beam FWHM (keV) | 0 if unknown (then a percentage of the beam energy from the settings is used). Sets the beam window E_beam ± 2·FWHM. |
 | Histogram file of the run (ROOT) | The run's main histogram file; **Browse…** picks it. A new run proposes the file open in the file list. |
+| Target | The target in the beam during the run, chosen from the suite's targets ([§13](#13-targets-and-areal-density)), or `<none>`. A new run proposes the target when the suite has only one. |
 | Notes | Free text. |
 
 The chosen file becomes the run's first file. The list of ROOT files that belong to a run also grows automatically as you save fits from them.
@@ -340,7 +343,7 @@ Fits not attached to any transition or known line are listed under **Unassigned 
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)).
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)). The run's line in the tree and its details show its target.
 
 ---
 
@@ -470,7 +473,78 @@ The run is chosen in this order:
 
 ---
 
-## 13. Suite settings and naming rules
+## 13. Targets and areal density
+
+A target is the physical disc in the beam. The **Targets** folder of the tree lists the suite's targets, each with its formula and the areal density of its isotope of interest. Add one with **+ Target**, or from the right-click menu of the suite or of the *Targets* folder. Each run then names its target (**Edit run…**, field *Target*).
+
+### Target dialog
+
+| Field | Meaning |
+|---|---|
+| Name | Unique within the suite; the run dialog lists targets by name. |
+| Diameter (mm) ± error | Diameter of the disc. |
+| Total mass (g) ± error | Mass of the whole target (the compound, e.g. all of the GeO₂). |
+| Isotope of interest | e.g. `70Ge` (also `Ge70`, `Ge-70`). A new target proposes the suite nucleus. |
+| Composition | One element per line: `element  number  [error]`, the atoms per formula unit. GeO₂ is `Ge 1` and `O 2`. A formula on one line (`GeO2`) is also read. |
+| Isotopic composition | One isotope per line: `isotope  atom %  [error]`, e.g. `70Ge  97.5  0.5`. |
+| Notes | Free text. |
+
+An empty or zero error means the value is exact.
+
+**Isotopic composition rules:**
+
+- An element with no line is **natural**: its isotopes and abundances, with their errors, come from the TkN database.
+- **Fill with natural abundances** writes the natural composition of every element, as a starting point to edit.
+- If an element lists only some of its isotopes (e.g. only `70Ge 97.5 0.5`), the natural isotopes not listed make up the rest (100 % minus the listed ones). Their masses are mixed in natural proportions; this matters only for the molar mass.
+- If the listed fractions of an element have no errors and don't sum to 100 %, they are renormalized, with a note in the result.
+
+**Compute** shows the result. **Plot posterior** draws the histogram of the posterior draws, with the mean (solid line) and the credible interval (dashed). **OK** computes again if the inputs changed, then stores the target with its result.
+
+### The calculation
+
+The areal density of isotope X of element E, in atoms per mm², is
+
+```
+n = N_A · m / M · ν_E · f_X / (π d² / 4)
+M = Σ_E ν_E · Σ_i f_Ei · M_Ei      molar mass of one formula unit (g/mol)
+```
+
+with:
+
+- m: the target mass (g), d: its diameter (mm);
+- N_A: Avogadro's number (exact);
+- ν_E: atoms of E per formula unit;
+- f: the atom fraction of an isotope in its element;
+- M_Ei: the atomic mass of isotope i of E, from the TkN mass excesses (u = g/mol). Its uncertainty is negligible and ignored.
+
+The result also gives n in atoms/cm² and atoms/b, the isotope fraction, the molar mass, and the number of atoms of the isotope in the target.
+
+### Uncertainties: Bayesian inference
+
+Each measured input x ± σ is a Gaussian **likelihood** for its true value. The **priors** are flat over the physically allowed values:
+
+- the mass, the diameter and the element counts are positive;
+- the isotopic fractions of an element are non-negative and sum to 100 %.
+
+The posterior of the inputs is then known in closed form, and cubix samples it directly, without a Markov chain:
+
+- mass, diameter and counts: Gaussians truncated at 0;
+- the fractions of an element: the Gaussian of the measured fractions conditioned on their sum being 100 %, truncated at 0. The sum constraint correlates the fractions. For example, listing all five Ge isotopes with fractions summing to 99.8 % moves them up to 100 %, mostly through the fractions with the largest errors.
+
+The areal density is computed for each draw, which gives its posterior. cubix reports:
+
+- the posterior **mean ± standard deviation** (the value shown in the tree);
+- the **median** and the **68.27 % central credible interval**.
+
+200 000 draws take well under a second. The random seed is fixed, so the same inputs always give the same result.
+
+### Storage
+
+Targets are stored in `suite.json` under `targets`, with their inputs and an `areal_density` section holding the last result. Each run has a `target` id (−1: none). Deleting a target leaves its runs without a target, after a confirmation.
+
+---
+
+## 14. Suite settings and naming rules
 
 The **Settings** button opens these fields:
 
@@ -493,7 +567,7 @@ If your histograms are named differently, change the two detector regular expres
 
 ---
 
-## 14. Files on disk
+## 15. Files on disk
 
 A suite is one folder:
 
@@ -510,12 +584,13 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the known lines. Each fit has a `peak_type` and a `known_line` id (−1 for none).
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances. Each run has a `flux` object with its inputs and results.
+- `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
 
 ---
 
-## 15. Limitations
+## 16. Limitations
 
 - Uncertainties are **statistical only**. Energy-calibration uncertainty isn't added yet.
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
@@ -525,7 +600,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 
 ---
 
-## 16. Feature status
+## 17. Feature status
 
 | Feature | Status |
 |---|---|
@@ -544,6 +619,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 | C3: peak types (SE, DE, sum) attached to their transition, known lines (background, calibration), calibration check | ✅ Phase 2 |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
 | Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check, overlay | ✅ |
+| Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*

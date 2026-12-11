@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "CXSuiteFlux.h"
+#include "CXSuiteTarget.h"
 
 class TH1;
 class TGraph;
@@ -102,6 +103,7 @@ struct CXSuiteRun
     std::vector<std::string> files;
     std::string notes;
     CXRunFlux flux; ///< beam flux (monitor counts, run time, beam shape and the gammas per keV)
+    int target_id = -1; ///< target in the beam during the run, -1: not set
 };
 
 struct CXSuiteDetector
@@ -197,8 +199,9 @@ class CXAnalysisSuite
     std::vector<CXSuiteObservation> fObservations;
     std::vector<CXSuiteKnownLine> fKnownLines;
     CXFluxCalibration fFluxCalibration; ///< gammas per beam-monitor count as a function of the beam energy
+    std::vector<CXSuiteTarget> fTargets;
 
-    int fNextRunId = 0, fNextLevelId = 0, fNextTransitionId = 0, fNextObservationId = 0, fNextKnownLineId = 0;
+    int fNextRunId = 0, fNextLevelId = 0, fNextTransitionId = 0, fNextObservationId = 0, fNextKnownLineId = 0, fNextTargetId = 0;
 
   public:
     CXAnalysisSuite() = default;
@@ -216,6 +219,8 @@ class CXAnalysisSuite
 
     // ---- look-ups (nullptr when not found)
     CXSuiteRun *GetRun(int id);
+    CXSuiteTarget *GetTarget(int id);
+    CXSuiteTarget *GetTargetByName(const std::string &name);
     CXSuiteRun *GetRunFromFile(const std::string &file);
     CXSuiteRun *GetRunFromBeamEnergy(double e_keV, double tolerance = 0.5);
     /// Levels excited by the beam: E_beam +- 2 FWHM (the run's, else settings.beam_fwhm_rel). False: beam energy unknown
@@ -229,6 +234,7 @@ class CXAnalysisSuite
 
     // ---- edition
     CXSuiteRun &AddRun(const std::string &name, double beam_energy);
+    CXSuiteTarget &AddTarget(const CXSuiteTarget &target); ///< assigns a new id
     CXSuiteDetector &AddDetector(const std::string &name, double theta, double phi);
     CXSuiteLevel &AddLevel(double energy, const std::string &jpi = "");
     CXSuiteTransition &AddTransition(int from, int to);
@@ -239,6 +245,8 @@ class CXAnalysisSuite
     int AddCommonBackgroundLines();
 
     void RemoveRun(int id);          ///< and its observations
+    void RemoveTarget(int id);       ///< the runs that used it have no target
+    std::vector<int> GetRunsOfTarget(int target_id) const;
     void RemoveDetector(const std::string &name);
     void RemoveLevel(int id);        ///< and its transitions (their observations become unassigned)
     void RemoveTransition(int id);   ///< its observations become unassigned

@@ -43,6 +43,7 @@
 #include "CXFluxCalibrationDialog.h"
 #include "CXFluxOverlay.h"
 #include "CXRunFluxDialog.h"
+#include "CXTargetDialog.h"
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
 #include "CXNRFKinematics.h"
@@ -84,7 +85,12 @@ namespace
         kM_FluxCalibration,
         kM_RunFlux,
         kM_RunFluxPlot,
-        kM_RunFluxOverlay
+        kM_RunFluxOverlay,
+        kM_TargetAdd,
+        kM_TargetEdit,
+        kM_TargetCopy,
+        kM_TargetPosterior,
+        kM_TargetDelete
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -141,6 +147,7 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     MakeButton(hf, this, "+ Detector", "AddDetector()", "Add a detector and its position");
     MakeButton(hf, this, "+ Level", "AddLevel()", "Add a level to the level scheme");
     MakeButton(hf, this, "+ Line", "AddKnownLine()", "Add a known line (room background, calibration source...)");
+    MakeButton(hf, this, "+ Target", "AddTarget()", "Add a target: mass, diameter, composition -> areal density");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
 
     fTreeCanvas = new TGCanvas(group, 10, 300);
@@ -617,8 +624,21 @@ void CXSuiteManager::RefreshTree()
             int n = 0;
             for (auto &o : fSuite->fObservations)
                 if (o.run_id == r.id) n++;
-            AddTreeItem(folder, Form("%s   (beam %.1f keV, %d fits)", r.name.c_str(), r.beam_energy, n), make(kRunItem, r.id),
-                        open, "h1_t.xpm");
+            auto *tg     = fSuite->GetTarget(r.target_id);
+            TString text = Form("%s   (beam %.1f keV, %s%d fits)", r.name.c_str(), r.beam_energy,
+                                tg ? Form("target %s, ", tg->name.c_str()) : "", n);
+            AddTreeItem(folder, text, make(kRunItem, r.id), open, "h1_t.xpm");
+        }
+
+        // targets
+        folder = AddTreeItem(root, Form("Targets (%zu)", fSuite->fTargets.size()), make(kTargetsFolder), open);
+        for (auto &t : fSuite->fTargets)
+        {
+            TString text = Form("%s   (%s", t.name.c_str(), t.Formula().c_str());
+            if (t.result.computed)
+                text += Form(", %s: %s /mm2", t.result.isotope.c_str(), CXTarget::FormatValue(t.result.mean, t.result.sd).c_str());
+            text += ")";
+            AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
         }
 
         // detectors
@@ -758,7 +778,27 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         s << "\nFiles:\n";
         for (auto &f : r->files) s << "  " << f << "\n";
         if (!r->notes.empty()) s << "Notes: " << r->notes << "\n";
+        if (auto *t = fSuite->GetTarget(r->target_id))
+        {
+            s << "Target: " << t->name << " (" << t->Formula() << ")";
+            if (t->result.computed)
+                s << ", " << t->result.isotope << ": " << CXTarget::FormatValue(t->result.mean, t->result.sd) << " /mm2";
+            s << "\n";
+        } else
+            s << "Target: not set (Edit run...)\n";
         s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor);
+        break;
+    }
+    case kTargetItem:
+    {
+        auto *t = fSuite->GetTarget(ref.id);
+        if (!t) break;
+        s << CXTarget::Summary(*t);
+        vector<int> runs = fSuite->GetRunsOfTarget(t->id);
+        s << "\nRuns with this target:";
+        if (runs.empty()) s << " none (Edit run... to choose it)";
+        for (int rid : runs) s << " " << fSuite->RunLabel(rid);
+        s << "\n";
         break;
     }
     case kDetectorItem:
@@ -941,6 +981,7 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddEntry("Add run...", kM_AddRun);
         m->AddEntry("Add detector...", kM_AddDetector);
         m->AddEntry("Add level...", kM_AddLevel);
+        m->AddEntry("Add target...", kM_TargetAdd);
         m->AddEntry("Flux calibration...", kM_FluxCalibration);
         m->AddSeparator();
         m->AddEntry("Close suite", kM_SuiteClose);
@@ -950,6 +991,14 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddEntry("Flux calibration...", kM_FluxCalibration);
         break;
     case kDetectorsFolder: m->AddEntry("Add detector...", kM_AddDetector); break;
+    case kTargetsFolder: m->AddEntry("Add target...", kM_TargetAdd); break;
+    case kTargetItem:
+        m->AddEntry("Edit target...", kM_TargetEdit);
+        m->AddEntry("Duplicate target...", kM_TargetCopy);
+        m->AddEntry("Plot areal density posterior", kM_TargetPosterior);
+        m->AddSeparator();
+        m->AddEntry("Delete target", kM_TargetDelete);
+        break;
     case kLevelsFolder: m->AddEntry("Add level...", kM_AddLevel); break;
     case kKnownLinesFolder:
         m->AddEntry("Add known line...", kM_LineAdd);
@@ -1027,6 +1076,7 @@ void CXSuiteManager::ItemDoubleClicked(TGListTreeItem *item, Int_t /*btn*/)
     if (item == nullptr || fSuite == nullptr) return;
     auto *ref = static_cast<TreeRef *>(item->GetUserData());
     if (ref && ref->kind == kObservationItem) ShowObservationFit(ref->id);
+    if (ref && ref->kind == kTargetItem && EditTarget(ref->id)) Commit();
     if (ref && ref->kind == kRunItem && fMainWindow)
     {
         // the run's histogram file becomes the file of the file list
@@ -1058,6 +1108,28 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
         if (fMainWindow) ToggleFluxOverlay(fMainWindow->GetSelectedPad(), nullptr, target.id);
         return;
     case kM_AddRun: AddRun(); return;
+    case kM_TargetAdd: AddTarget(); return;
+    case kM_TargetEdit:
+        if (EditTarget(target.id)) Commit();
+        return;
+    case kM_TargetCopy:
+        if (EditTarget(-1, target.id)) Commit();
+        return;
+    case kM_TargetPosterior:
+        if (auto *t = fSuite->GetTarget(target.id)) CXTarget::DrawPosterior(*t);
+        return;
+    case kM_TargetDelete:
+        if (auto *t = fSuite->GetTarget(target.id))
+        {
+            size_t n = fSuite->GetRunsOfTarget(t->id).size();
+            if (Confirm("Delete target", Form("Delete the target %s?%s", t->name.c_str(),
+                                              n ? Form("\n%zu run(s) use it and will have no target.", n) : "")))
+            {
+                fSuite->RemoveTarget(target.id);
+                Commit();
+            }
+        }
+        return;
     case kM_AddDetector: AddDetector(); return;
     case kM_AddLevel: AddLevel(); return;
     case kM_RunEdit:
@@ -1216,6 +1288,46 @@ void CXSuiteManager::AddDetector()
     if (EditDetector("", kTRUE)) Commit();
 }
 
+void CXSuiteManager::AddTarget()
+{
+    if (fSuite == nullptr)
+    {
+        gbash_color->WarningMessage("No analysis suite open");
+        return;
+    }
+    if (EditTarget(-1)) Commit();
+}
+
+Bool_t CXSuiteManager::EditTarget(int target_id, int copy_from)
+{
+    CXSuiteTarget t;
+    if (auto *old = fSuite->GetTarget(target_id))
+        t = *old;
+    else if (auto *src = fSuite->GetTarget(copy_from))
+    {
+        t      = *src;
+        t.name = src->name + " (copy)";
+    } else
+    {
+        target_id = -1;
+        // the suite nucleus as the isotope of interest
+        t.isotope = fSuite->fNucleus;
+    }
+    vector<string> taken;
+    for (auto &o : fSuite->fTargets)
+        if (o.id != target_id) taken.push_back(o.name);
+    Bool_t ok = kFALSE;
+    new CXTargetDialog(DialogParent(), &t, taken, &ok);
+    if (!ok) return kFALSE;
+    if (auto *old = fSuite->GetTarget(target_id))
+    {
+        t.id = old->id;
+        *old = t;
+    } else
+        fSuite->AddTarget(t);
+    return kTRUE;
+}
+
 void CXSuiteManager::AddLevel()
 {
     if (fSuite == nullptr)
@@ -1339,6 +1451,13 @@ Bool_t CXSuiteManager::EditRun(int run_id)
     diag->Add("Beam energy (keV)", energy);
     diag->Add("Beam FWHM (keV, 0 = unknown)", fwhm);
     diag->AddFile("Histogram file of the run (ROOT)", file, {"ROOT files", "*.root"});
+    const TString kNoTarget = "<none>";
+    vector<TString> targets = {kNoTarget};
+    for (auto &t : fSuite->fTargets) targets.push_back(t.name.c_str());
+    TString target = fSuite->GetTarget(r->target_id) ? TString(fSuite->GetTarget(r->target_id)->name.c_str()) : kNoTarget;
+    bool is_new = r->name.empty() && r->beam_energy == 0.; // AddRun() creates an empty run, then edits it
+    if (is_new && fSuite->fTargets.size() == 1) target = targets[1]; // a new run: the only target
+    diag->AddCombo("Target", target, targets);
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
@@ -1370,6 +1489,8 @@ Bool_t CXSuiteManager::EditRun(int run_id)
         if (it != r->files.end()) r->files.erase(it);
         r->files.insert(r->files.begin(), file.Data());
     }
+    auto *tg       = fSuite->GetTargetByName(target.Data());
+    r->target_id   = tg ? tg->id : -1;
     r->name        = name.Data();
     r->beam_energy = e;
     r->beam_fwhm   = w;

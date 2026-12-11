@@ -52,7 +52,9 @@ class CXSuiteManager : public TGVerticalFrame
         kObservationItem,
         kUnassignedFolder,
         kKnownLinesFolder,
-        kKnownLineItem
+        kKnownLineItem,
+        kTargetsFolder,
+        kTargetItem
     };
 
     //! A possible target of a fitted peak: transition or known line, with the peak type that matches best
@@ -132,6 +134,7 @@ class CXSuiteManager : public TGVerticalFrame
     void AddDetector();
     void AddLevel();
     void AddKnownLine();
+    void AddTarget();
     void EditSettings();
     void DrawCoverage();
     void ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t y);
@@ -193,6 +196,8 @@ class CXSuiteManager : public TGVerticalFrame
     Bool_t SetFeedingLevel(int obs_id);
     Bool_t EditObservationNotes(int obs_id);
     Bool_t EditKnownLine(int line_id);
+    //! Edits a target (-1: a new one; copy_from >= 0: a new one starting from that target)
+    Bool_t EditTarget(int target_id, int copy_from = -1);
     //! Creates a known line for a peak at energy e (keV, at rest); -1 when cancelled
     int NewKnownLineDialog(double e);
     //! Asks what to do with fits of the same target, type, run and detectors: kMBYes (replace), kMBNo (keep both), kMBCancel
