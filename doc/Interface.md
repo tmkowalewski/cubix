@@ -24,6 +24,10 @@ The last analysis suite is also reopened (see [AnalysisSuite.md §2](AnalysisSui
 | `Restore_Session` | Restore the file, the tool tabs, the canvas tabs and the histograms |
 | `Reopen_Last_Suite` | Reopen the last analysis suite (ignored when `Default_Suite` is set) |
 
+## File browser
+
+The tree of the Files tab starts at the directory cubix was launched in, not at `/`. The `..` item above it moves the top of the tree one directory up: double click it. The directory you came from stays open and highlighted. At `/` there is no `..`.
+
 ## Histogram Actions menu
 
 **Histogram Actions** in the menu bar holds the right-click menu of the histogram in the selected pad (the first histogram of the pad, as for the other tools). It is rebuilt every time it opens, so it always matches the histogram currently shown. Its title line gives the class and the name of the histogram.

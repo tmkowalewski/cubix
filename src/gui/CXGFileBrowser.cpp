@@ -1017,8 +1017,8 @@ void CXGFileBrowser::Clicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t y)
 {
     Long64_t size = 0;
     Long_t id = 0, flags = 0, modtime = 0;
+    if (!item || IsUpItem(item)) return; // ".." acts on double click
     fListLevel = item;
-    if (!item) return;
     CheckSorted(item, kTRUE);
     CheckFiltered(item, kTRUE);
     CheckRemote(item);
@@ -1056,9 +1056,7 @@ void CXGFileBrowser::Clicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t y)
         selected = obj;
     }
     else {
-        char path[1024];
-        fListTree->GetPathnameFromItem(item, path);
-        if (strlen(path) > 3) {
+        if (fullpath.Length() > 1) {
             if (gSystem->GetPathInfo(fullpath.Data(), &id, &size, &flags, &modtime) == 0) {
                 if (flags & 2) {
                     fCurrentDir = item;
@@ -1108,11 +1106,18 @@ void CXGFileBrowser::Clicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t y)
 
 TString CXGFileBrowser::FullPathName(TGListTreeItem* item)
 {
+    // the top items are labelled with a short name: the root item stands for fRootPath, ".." for its parent
+    auto text = [this](TGListTreeItem *it) -> TString {
+        if (it->GetParent()) return it->GetText();
+        if (it == fRootDir && !fRootPath.IsNull()) return fRootPath;
+        if (it == fUpItem) return gSystem->GetDirName(fRootPath);
+        return it->GetText();
+    };
     TGListTreeItem *parent, *itm = item;
-    TString dirname = itm->GetText();
+    TString dirname = text(itm);
 
     while ((parent=itm->GetParent())) {
-        char *s = gSystem->ConcatFileName(parent->GetText(), dirname);
+        char *s = gSystem->ConcatFileName(text(parent), dirname);
         dirname = s;
         delete [] s;
         itm = parent;
@@ -1221,6 +1226,11 @@ static const TGPicture *MakeLinkPic(const TGPicture *pic)
 
 void CXGFileBrowser::DoubleClicked(TGListTreeItem *item, Int_t /*btn*/)
 {
+    if (IsUpItem(item)) {
+        // the tree is rebuilt: not while other slots of this signal still hold the item
+        TTimer::SingleShot(0, "CXGFileBrowser", this, "GoUp()");
+        return;
+    }
     TString dirname = DirName(item);
     TString fullpath = FullPathName(item);
     FileStat_t sbuf;
@@ -1229,7 +1239,7 @@ void CXGFileBrowser::DoubleClicked(TGListTreeItem *item, Int_t /*btn*/)
     char action[512];
     TString act;
     Bool_t is_link = kFALSE;
-    if (!gSystem->GetPathInfo(item->GetText(), sbuf) && sbuf.fIsLink) {
+    if (item->GetParent() && !gSystem->GetPathInfo(item->GetText(), sbuf) && sbuf.fIsLink) {
         is_link = kTRUE;
         fullpath = gSystem->ExpandPathName(item->GetText());
     }
@@ -1674,6 +1684,14 @@ void CXGFileBrowser::GotoDir(const char *path)
     TGListTreeItem *item, *itm;
     Bool_t expand = kTRUE;
     TString sPath(gSystem->UnixPathName(path));
+    if (!fRootPath.IsNull() && fRootPath != "/") {
+        // only below the root directory: elsewhere, that directory becomes the root
+        if (sPath != fRootPath && !sPath.BeginsWith(fRootPath + "/")) {
+            SetRootDirectory(sPath);
+            return;
+        }
+        sPath.Remove(0, fRootPath.Length());
+    }
     item = fRootDir;
     if (item == nullptr) return;
     fListTree->OpenItem(item);
@@ -1740,6 +1758,56 @@ void CXGFileBrowser::GotoDir(const char *path)
     delete tokens;
     fListTree->ClearViewPort();
     fListTree->AdjustPosition(item);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Show the directory `path` as the top of the tree, with a ".." item above it to move one directory up.
+
+void CXGFileBrowser::SetRootDirectory(const char *path)
+{
+    TString root = gSystem->UnixPathName(path);
+    if (!gSystem->IsAbsoluteFileName(root)) {
+        char *s = gSystem->ConcatFileName(gSystem->WorkingDirectory(), root);
+        root = s;
+        delete [] s;
+    }
+    while (root.Length() > 1 && root.EndsWith("/")) root.Remove(root.Length() - 1);
+
+    while (TGListTreeItem *it = fListTree->GetFirstItem()) fListTree->DeleteItem(it);
+    fSortedItems.clear();
+    fFilteredItems.clear();
+    fListLevel = fCurrentDir = fUpItem = nullptr;
+    fRootPath = root;
+
+    if (fRootPath != "/") {
+        fUpItem = fListTree->AddItem(nullptr, "..");
+        fUpItem->SetTipText(Form("Up to %s", gSystem->GetDirName(fRootPath).Data()));
+        const TGPicture *up = gClient->GetPicture("tb_uplevel.xpm");
+        if (up) fUpItem->SetPictures(up, up);
+    }
+    fRootDir = fListTree->AddItem(nullptr, fRootPath == "/" ? "/" : gSystem->BaseName(fRootPath));
+    fRootDir->SetTipText(fRootPath);
+
+    fListTree->OpenItem(fRootDir);
+    fListTree->HighlightItem(fRootDir);
+    DoubleClicked(fRootDir, 1);
+    fListTree->ClearViewPort();
+    fListTree->AdjustPosition(fRootDir);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Move the top of the tree one directory up, keeping the directory we came from highlighted.
+
+void CXGFileBrowser::GoUp()
+{
+    if (fRootPath.IsNull() || fRootPath == "/") return;
+    TString from = gSystem->BaseName(fRootPath);
+    SetRootDirectory(gSystem->GetDirName(fRootPath));
+    if (TGListTreeItem *it = fListTree->FindChildByName(fRootDir, from)) {
+        fListTree->HighlightItem(it);
+        fListTree->ClearViewPort();
+        fListTree->AdjustPosition(it);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -80,6 +80,8 @@ protected:
    TGListTreeItem    *fListLevel;         // Current list tree level
    TGListTreeItem    *fCurrentDir;        // Current (list tree) directory
    TGListTreeItem    *fRootDir;           // Root (list tree) directory
+   TGListTreeItem    *fUpItem = nullptr;  // ".." item above the root directory: moves the root one directory up
+   TString            fRootPath;          // Directory shown as the root item (set by SetRootDirectory); empty: the root item is "/"
    TGComboBox        *fDrawOption;        // Draw options combobox
    TGComboBox        *fFileType;          // File type combobox
    TContextMenu      *fContextMenu;       // pointer to context menu
@@ -137,6 +139,10 @@ public:
    void        GetFilePictures(const TGPicture **pic, Int_t file_type, Bool_t is_link, const char *name);
    void        GetObjPicture(const TGPicture **pic, TObject *obj);
    void        GotoDir(const char *path);
+   void        SetRootDirectory(const char *path);
+   void        GoUp();
+   Bool_t      IsUpItem(TGListTreeItem *item) const { return item && item == fUpItem; }
+   const char *GetRootDirectory() const { return fRootPath.Data(); }
    void        PadModified();
    void        RequestFilter();
    void        Selected(char *);

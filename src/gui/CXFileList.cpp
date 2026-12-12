@@ -73,8 +73,7 @@ CXFileList::CXFileList(const TGCompositeFrame *MotherFrame, UInt_t w, UInt_t h) 
     fBrowser = new CXGFileBrowser(fH1);
     fH1->AddFrame(fBrowser,new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX | kLHintsExpandY, 0, 4, 0, 0));
     fBrowser->SetNewBrowser(nullptr);
-    fBrowser->AddFSDirectory("/", "/");
-    fBrowser->GotoDir(gSystem->pwd());
+    fBrowser->SetRootDirectory(gSystem->pwd()); // the launch directory, with ".." above it to move up
 
     TQObject::Connect("TGListTree", "DoubleClicked(TGListTreeItem *, Int_t)", "CXFileList", this, "DoubleClicked(TGListTreeItem *, Int_t)");
 
@@ -137,6 +136,8 @@ void CXFileList::DoubleClicked(TGListTreeItem *item, Int_t /*a_int*/)
     const TGWindow *parent = sender->GetParent()->GetParent()->GetParent();
 
     fRadCubeMode = false;
+
+    if (fBrowser->IsUpItem(item)) return; // the browser moves its root up
 
     gSystem->ChangeDirectory(fBrowser->DirName(item));
 
