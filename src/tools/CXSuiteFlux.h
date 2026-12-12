@@ -1,16 +1,39 @@
 /********************************************************************************
  *   Beam flux of the runs of an analysis suite                                 *
  *                                                                              *
- *   - Flux calibration (one per suite): number of gammas per beam-monitor      *
- *     count, C(E), as a function of the beam energy (centroid). Fitted with    *
- *     one polynomial per energy segment (e.g. one per FEL mirror setting,      *
- *     which makes C(E) jump), by least squares or Bayesian (MCMC).             *
- *     A point without an error gets 5 % of its value.                          *
- *   - Per run: monitor counts, run time and the beam energy distribution       *
- *     (unfolded beam shape, else a Gaussian of the run's FWHM). The total      *
- *     number of gammas is                                                      *
- *     N = C(E_beam) x monitor counts, and the beam shape scaled to an          *
- *     integral of N, divided by the bin width, gives the gammas per keV.       *
+ *   - Flux calibration (one per suite): C(E) = counts in the reference         *
+ *     detector (MOLLY) per beam-monitor (MPAD) count, as a function of the     *
+ *     beam energy (centroid). Fitted with one polynomial per energy segment    *
+ *     (e.g. one per FEL mirror setting, which makes C(E) jump), by least       *
+ *     squares or Bayesian (MCMC). A point without an error gets 5 %.           *
+ *   - Corrections (one set per suite): the full-energy efficiency of the       *
+ *     reference detector eps(E), and the materials between the target and     *
+ *     the reference detector (thickness, attenuation length lambda(E)):        *
+ *     transmission T(E) = exp(-sum x / lambda).                                *
+ *   - Per run: monitor counts, run time t, live fraction f_L and the beam      *
+ *     energy distribution s(E) (unfolded beam shape, else a Gaussian of the    *
+ *     run's FWHM). Per energy bin:                                             *
+ *       gammas at the reference detector  phi_R(E) = k s(E),                   *
+ *         with k such that sum phi_R eps = C(E_beam) x monitor counts          *
+ *       gammas at the target              phi_T(E) = phi_R(E) / T(E)           *
+ *     The monitor counts only during the live time: the true number of        *
+ *     gammas at the target is N = sum phi_T / f_L and the flux N / t (1/s).    *
+ *                                                                              *
+ *   Uncertainties: Bayesian, by exact posterior sampling (independent draws,   *
+ *   fixed seed, no Markov chain). Each input x +- s is a Gaussian likelihood   *
+ *   for its true value with a flat prior on its physical range:                *
+ *   - monitor counts M +- sqrt(M) (or the error given), M > 0;                 *
+ *   - C(E_beam): the calibration fit's posterior (coefficients multivariate    *
+ *     Gaussian, so C at one energy is Gaussian), C > 0;                        *
+ *   - efficiency: each table point independently, in ]0, 1], then the linear  *
+ *     interpolation of the drawn points;                                       *
+ *   - absorbers: each thickness > 0; the attenuation-length table of an        *
+ *     absorber shifted as a whole (systematic errors, e.g. a blanket % on      *
+ *     NIST values): lambda_j + z s_j, one standard-normal z per absorber;      *
+ *   - live fraction in ]0, 1] when it has an error; the run time is exact.     *
+ *   Every draw gives the whole chain above; reported: posterior mean, sd and   *
+ *   central 68.27 % credible interval. Each bin of the spectra: posterior      *
+ *   mean, its sd as the error.                                                 *
  *                                                                              *
  *   Energies in keV. The calibration polynomials use x = E / 1000 (MeV).       *
  *                                                                              *
@@ -20,6 +43,8 @@
 #ifndef CXSuiteFlux_H
 #define CXSuiteFlux_H
 
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,6 +53,17 @@ class CXBayesianFitter;
 class TH1;
 class TH1D;
 class TCanvas;
+
+//! Summary of draws from a posterior
+struct CXPosterior
+{
+    double mean = 0., sd = 0., median = 0.;
+    double lo = 0., hi = 0.; ///< central credible interval at cl
+    double cl   = 0.6827;
+    int samples = 0;
+    //! Summary of draws (reordered by the call)
+    static CXPosterior Of(std::vector<double> &draws, double cl = 0.6827);
+};
 
 //! One point of the flux calibration
 struct CXFluxCalPoint
@@ -62,10 +98,39 @@ struct CXFluxCalSegment
     double band_cl = 0.6827;
 };
 
-//! Flux calibration of a suite: points and segment fits
+//! Full-energy efficiency of the reference detector at one energy
+struct CXFluxEfficiencyPoint
+{
+    double energy = 0.; ///< keV
+    double value  = 0.; ///< efficiency (0..1)
+    double error  = 0.;
+};
+
+//! Attenuation length of a material at one energy
+struct CXFluxAttenuationLength
+{
+    double energy = 0.; ///< keV
+    double length = 0.; ///< cm
+    double error  = 0.; ///< cm
+};
+
+//! Material crossed by the beam between the target and the reference detector
+struct CXFluxAbsorber
+{
+    std::string name;
+    double thickness = 0., thickness_err = 0.;    ///< cm
+    std::vector<CXFluxAttenuationLength> lengths; ///< lambda(E): one entry = constant, else log-log interpolation
+    //! Attenuation length (cm) at e and its error; outside the table, the nearest entry (out_of_range set)
+    bool Length(double e_keV, double &length, double &err, bool *out_of_range = nullptr) const;
+};
+
+//! Flux calibration of a suite: points and segment fits, and the corrections to the gammas at the target
 struct CXFluxCalibration
 {
-    std::string monitor = "MPAD"; ///< name of the beam monitor
+    std::string monitor   = "MPAD";  ///< name of the beam monitor
+    std::string reference = "MOLLY"; ///< detector whose counts the calibration gives (C = reference / monitor counts)
+    std::vector<CXFluxEfficiencyPoint> efficiency; ///< of the reference detector; empty: 1 (with a warning)
+    std::vector<CXFluxAbsorber> absorbers;         ///< between the target and the reference detector
     std::string notes;
     std::vector<CXFluxCalPoint> points;
     std::vector<CXFluxCalSegment> segments;
@@ -94,6 +159,38 @@ struct CXFluxCalibration
     //! that do not start with a number (headers). energy_unit converts the first column to keV (1000 for MeV)
     static bool ReadPoints(const std::string &file, double energy_unit, std::vector<CXFluxCalPoint> &points,
                            std::string &error);
+    //! Reads absorbers from a text or CSV file: columns name, thickness [, error] (no attenuation lengths).
+    //! length_unit converts the thicknesses to cm (0.1 for mm). skipped: lines that could not be read (headers)
+    static bool ReadAbsorbers(const std::string &file, double length_unit, std::vector<CXFluxAbsorber> &absorbers,
+                              std::string &error, int *skipped = nullptr);
+    //! Reads attenuation lengths from a text or CSV file: columns name, E, lambda [, error], or E, lambda [, error]
+    //! for the absorber `name`. energy_unit converts E to keV, length_unit lambda to cm. Lengths sorted by energy
+    static bool ReadAttenuationLengths(const std::string &file, double energy_unit, double length_unit,
+                                       const std::string &name,
+                                       std::map<std::string, std::vector<CXFluxAttenuationLength>> &lengths,
+                                       std::string &error, int *skipped = nullptr);
+
+    //! Efficiency of the reference detector at e (linear interpolation; outside the table, the nearest point,
+    //! out_of_range set). False when no efficiency is given
+    bool Efficiency(double e_keV, double &eff, double &err, bool *out_of_range = nullptr) const;
+    //! Transmission of the absorbers at e, exp(-sum x / lambda), at the central values of the inputs, and the
+    //! relative error of a linear propagation (the reported errors are Bayesian: SampleTransmission). 1 without
+    //! absorbers
+    double Transmission(double e_keV, double *rel_err = nullptr, std::string *warning = nullptr) const;
+
+    static constexpr int kTransmissionSamples = 20000;
+    //! Posterior draws of the transmission at some energies (Bayesian, see the top of this file): for each of n
+    //! draws of the absorbers, per_draw receives T at every energy. Fixed seed: the same inputs give the same draws
+    void SampleTransmission(const std::vector<double> &energies_keV, int n,
+                            const std::function<void(const std::vector<double> &T)> &per_draw, unsigned seed = 4357) const;
+    //! Posterior of the transmission at one energy
+    CXPosterior TransmissionPosterior(double e_keV, int n = kTransmissionSamples, double cl = 0.6827) const;
+    //! Posterior draws of the efficiency of the reference detector at some energies: each table point drawn
+    //! independently (flat prior on ]0, 1]), then linearly interpolated. 1 everywhere without a table
+    void SampleEfficiency(const std::vector<double> &energies_keV, int n,
+                          const std::function<void(const std::vector<double> &eff)> &per_draw, unsigned seed = 4357) const;
+    //! Posterior of the efficiency at one energy
+    CXPosterior EfficiencyPosterior(double e_keV, int n = kTransmissionSamples, double cl = 0.6827) const;
 };
 
 //! Beam flux of one run
@@ -109,6 +206,8 @@ struct CXRunFlux
     std::string time_mode = "manual"; ///< "manual" or "run_info"
     double run_time       = 0.;       ///< s
     std::string time_file;            ///< run_info: the file it was read from
+    // ---- live fraction of the acquisition that counted the monitor
+    double live_fraction = 1., live_fraction_err = 0.;
 
     // ---- beam shape (unfolded energy distribution of the beam); none: a Gaussian of the run's FWHM
     std::string shape_file, shape_hist; ///< where it was taken from (empty: none)
@@ -117,8 +216,19 @@ struct CXRunFlux
 
     // ---- results
     bool computed = false;
-    double conversion = 0., conversion_err = 0.; ///< C(E_beam), gammas per monitor count
-    double n_gamma = 0., n_gamma_err = 0.;       ///< total number of gammas
+    double conversion = 0., conversion_err = 0.; ///< C(E_beam), reference counts per monitor count
+    double n_reference = 0., n_reference_err = 0.; ///< counts in the reference detector, C x monitor counts
+    double efficiency = 1., efficiency_err = 0.;   ///< efficiency of the reference detector, beam-shape average
+    double transmission = 1., transmission_err = 0.; ///< target -> reference detector, effective over the beam
+                                                     ///< shape: posterior mean and sd
+    double transmission_lo = 1., transmission_hi = 1.; ///< its central credible interval (68.27 %)
+    double inv_transmission = 1., inv_transmission_err = 0.; ///< correction factor 1/T applied: posterior mean, sd
+    int transmission_samples = 0;                    ///< posterior draws (0: no absorber)
+    double n_gamma = 0., n_gamma_err = 0.;       ///< true number of gammas at the target during the run
+    double n_gamma_lo = 0., n_gamma_hi = 0.;     ///< its central 68.27 % credible interval
+    double rate = 0., rate_err = 0.;             ///< gammas per second at the target (0: no run time)
+    double rate_lo = 0., rate_hi = 0.;           ///< its central 68.27 % credible interval
+    int samples = 0;                             ///< posterior draws of the computation
     double shape_centroid = 0.;                  ///< mean energy of the beam shape, keV
     double shape_fwhm     = 0.;                  ///< FWHM measured on the beam shape (half-maximum crossings), keV
     bool shape_assumed    = false;               ///< no beam shape: Gaussian of the run's FWHM used
@@ -134,7 +244,10 @@ namespace CXFlux
 //! Folder of the run file holding the flux objects, and their names
 extern const char *kDirectory;      ///< "flux"
 extern const char *kBeamShape;      ///< "beam_shape"
-extern const char *kGammaPerKeV;    ///< "gamma_per_keV"
+extern const char *kGammaPerKeV;    ///< "gamma_per_keV": gammas at the target per keV during the run
+extern const char *kGammaPerKeVs;   ///< "gamma_per_keV_s": the same per second (flux)
+//! Posterior draws of a flux computation
+constexpr int kFluxSamples = 20000;
 
 //! Monitor counts: integral of a 1D histogram (without under/overflows); for a 2D histogram (y = channel,
 //! x = ADC or energy), integral over all x of the y bin that contains channel. err = sqrt(counts)
@@ -168,13 +281,23 @@ TH1 *ReadRunObject(const std::string &file, const std::string &name);
 TCanvas *DrawCalibration(const CXFluxCalibration &cal, const std::vector<double> &marks = {},
                          const char *name = "cx_flux_calibration");
 
+//! Plot of the efficiency of the reference detector (points and interpolation), with marks at some energies
+TCanvas *DrawEfficiency(const CXFluxCalibration &cal, const std::vector<double> &marks = {},
+                        const char *name = "cx_flux_efficiency");
+//! Plot of the transmission target -> reference detector, total and per absorber, with marks at some energies
+TCanvas *DrawTransmission(const CXFluxCalibration &cal, const std::vector<double> &marks = {},
+                          const char *name = "cx_flux_transmission");
+//! Text of the corrections (efficiency table, absorbers) for the suite browser
+std::string CorrectionsSummary(const CXFluxCalibration &cal);
+
 //! Text summary of a run's flux (inputs, results, warnings), one item per line
-std::string Summary(const CXRunFlux &flux, const std::string &monitor = "monitor");
+std::string Summary(const CXRunFlux &flux, const std::string &monitor = "monitor", const std::string &reference = "reference");
 //! Plot of the gammas per keV of a run, with the beam energy and the FWHM measured on the shape. New canvas
 TCanvas *DrawGammaPerKeV(TH1 *gamma_per_keV, const std::string &title, double beam_energy, const CXRunFlux &flux,
                          const char *name = "cx_beam_flux");
 
-//! Computes conversion, n_gamma (and errors), centroid and FWHM; writes flux/gamma_per_keV into run_file.
+//! Computes the gammas at the target (n_gamma, rate and errors), centroid and FWHM; writes flux/gamma_per_keV
+//! (and flux/gamma_per_keV_s when the run time is known) into run_file.
 //! beam_energy: nominal beam energy of the run (keV), user_fwhm: FWHM given by the user (keV, 0: none),
 //! fwhm_tolerance: relative difference above which the measured FWHM is flagged.
 //! Without a beam shape, a Gaussian of user_fwhm (else default_fwhm) centred on beam_energy is used

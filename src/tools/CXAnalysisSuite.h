@@ -298,6 +298,10 @@ class CXAnalysisSuite
     std::string GetRunFluxFile(const CXSuiteRun &run, const std::string &preferred = "") const;
     /// Computes the flux of a run (CXFlux::Compute with the suite calibration and FWHM tolerance)
     bool ComputeRunFlux(int run_id, std::string &error);
+    /// Run time of a run without one, from run_info/run_time of its file (CALib). True when it was filled
+    bool FillRunTime(int run_id, std::string *note = nullptr);
+    /// FillRunTime for every run; returns how many were filled
+    int FillRunTimes();
 
     // ---- ROOT snapshots of the fits (fits.root)
     bool WriteSnapshot(int obs_id, TH1 *hist, TGraph *total, TGraph *background, TGraph *peak) const;

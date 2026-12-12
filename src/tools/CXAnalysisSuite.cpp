@@ -62,6 +62,8 @@ namespace
                     {"time_mode", f.time_mode},
                     {"run_time_s", f.run_time},
                     {"time_file", f.time_file},
+                    {"live_fraction", f.live_fraction},
+                    {"live_fraction_err", f.live_fraction_err},
                     {"shape_file", f.shape_file},
                     {"shape_hist", f.shape_hist},
                     {"shape_energy_unit_keV", f.shape_energy_unit},
@@ -69,8 +71,26 @@ namespace
                     {"computed", f.computed},
                     {"conversion", f.conversion},
                     {"conversion_err", f.conversion_err},
-                    {"n_gamma", f.n_gamma},
-                    {"n_gamma_err", f.n_gamma_err},
+                    {"n_reference", f.n_reference},
+                    {"n_reference_err", f.n_reference_err},
+                    {"efficiency", f.efficiency},
+                    {"efficiency_err", f.efficiency_err},
+                    {"transmission", f.transmission},
+                    {"transmission_err", f.transmission_err},
+                    {"transmission_lo", f.transmission_lo},
+                    {"transmission_hi", f.transmission_hi},
+                    {"inv_transmission", f.inv_transmission},
+                    {"inv_transmission_err", f.inv_transmission_err},
+                    {"transmission_samples", f.transmission_samples},
+                    {"n_gamma_at_target_lo", f.n_gamma_lo},
+                    {"n_gamma_at_target_hi", f.n_gamma_hi},
+                    {"rate_per_s_lo", f.rate_lo},
+                    {"rate_per_s_hi", f.rate_hi},
+                    {"samples", f.samples},
+                    {"n_gamma_at_target", f.n_gamma},
+                    {"n_gamma_at_target_err", f.n_gamma_err},
+                    {"rate_per_s", f.rate},
+                    {"rate_per_s_err", f.rate_err},
                     {"shape_centroid_keV", f.shape_centroid},
                     {"shape_fwhm_keV", f.shape_fwhm},
                     {"shape_assumed_gaussian", f.shape_assumed},
@@ -90,6 +110,8 @@ namespace
         f.time_mode         = j.value("time_mode", f.time_mode);
         f.run_time          = j.value("run_time_s", 0.);
         f.time_file         = j.value("time_file", string());
+        f.live_fraction     = j.value("live_fraction", 1.);
+        f.live_fraction_err = j.value("live_fraction_err", 0.);
         f.shape_file        = j.value("shape_file", string());
         f.shape_hist        = j.value("shape_hist", string());
         f.shape_energy_unit = j.value("shape_energy_unit_keV", 1.);
@@ -97,8 +119,28 @@ namespace
         f.computed          = j.value("computed", false);
         f.conversion        = j.value("conversion", 0.);
         f.conversion_err    = j.value("conversion_err", 0.);
-        f.n_gamma           = j.value("n_gamma", 0.);
-        f.n_gamma_err       = j.value("n_gamma_err", 0.);
+        f.n_reference       = j.value("n_reference", 0.);
+        f.n_reference_err   = j.value("n_reference_err", 0.);
+        f.efficiency        = j.value("efficiency", 1.);
+        f.efficiency_err    = j.value("efficiency_err", 0.);
+        f.transmission      = j.value("transmission", 1.);
+        f.transmission_err  = j.value("transmission_err", 0.);
+        f.transmission_lo   = j.value("transmission_lo", f.transmission);
+        f.transmission_hi   = j.value("transmission_hi", f.transmission);
+        f.inv_transmission     = j.value("inv_transmission", 1.);
+        f.inv_transmission_err = j.value("inv_transmission_err", 0.);
+        f.transmission_samples = j.value("transmission_samples", 0);
+        f.n_gamma_lo           = j.value("n_gamma_at_target_lo", 0.);
+        f.n_gamma_hi           = j.value("n_gamma_at_target_hi", 0.);
+        f.rate_lo              = j.value("rate_per_s_lo", 0.);
+        f.rate_hi              = j.value("rate_per_s_hi", 0.);
+        f.samples              = j.value("samples", 0);
+        f.n_gamma           = j.value("n_gamma_at_target", 0.);
+        f.n_gamma_err       = j.value("n_gamma_at_target_err", 0.);
+        f.rate              = j.value("rate_per_s", 0.);
+        f.rate_err          = j.value("rate_per_s_err", 0.);
+        // computed by an older cubix (no corrections, or a linear transmission error): to compute again
+        if (!j.contains("n_gamma_at_target") || !j.contains("samples")) f.computed = false;
         f.shape_centroid    = j.value("shape_centroid_keV", 0.);
         f.shape_fwhm        = j.value("shape_fwhm_keV", 0.);
         f.shape_assumed     = j.value("shape_assumed_gaussian", false);
@@ -129,9 +171,21 @@ namespace
                                 {"band_keV", s.band_e},
                                 {"band_lo", s.band_lo},
                                 {"band_hi", s.band_hi}});
+        json eff = json::array(), abs = json::array();
+        for (auto &p : c.efficiency) eff.push_back(json{{"energy_keV", p.energy}, {"value", p.value}, {"error", p.error}});
+        for (auto &a : c.absorbers)
+        {
+            json ls = json::array();
+            for (auto &l : a.lengths) ls.push_back(json{{"energy_keV", l.energy}, {"length_cm", l.length}, {"error_cm", l.error}});
+            abs.push_back(json{{"name", a.name}, {"thickness_cm", a.thickness}, {"thickness_err_cm", a.thickness_err},
+                               {"attenuation_lengths", ls}});
+        }
         return json{{"monitor", c.monitor},
+                    {"reference", c.reference},
                     {"notes", c.notes},
-                    {"units", "value: gammas per monitor count; polynomials in x = E / 1000 (MeV); error 0: 5 % assumed"},
+                    {"units", "value: reference counts per monitor count; polynomials in x = E / 1000 (MeV); error 0: 5 % assumed"},
+                    {"reference_efficiency", eff},
+                    {"absorbers", abs},
                     {"fit", json{{"method", c.fit.method},
                                  {"mcmc_steps", c.fit.steps},
                                  {"mcmc_burn_in", c.fit.burn_in},
@@ -143,8 +197,21 @@ namespace
     CXFluxCalibration FluxCalibrationFromJSON(const json &j)
     {
         CXFluxCalibration c;
-        c.monitor = j.value("monitor", c.monitor);
-        c.notes   = j.value("notes", string());
+        c.monitor   = j.value("monitor", c.monitor);
+        c.reference = j.value("reference", c.reference);
+        c.notes     = j.value("notes", string());
+        for (auto &je : j.value("reference_efficiency", json::array()))
+            c.efficiency.push_back(CXFluxEfficiencyPoint{je.value("energy_keV", 0.), je.value("value", 0.), je.value("error", 0.)});
+        for (auto &ja : j.value("absorbers", json::array()))
+        {
+            CXFluxAbsorber a;
+            a.name          = ja.value("name", string());
+            a.thickness     = ja.value("thickness_cm", 0.);
+            a.thickness_err = ja.value("thickness_err_cm", 0.);
+            for (auto &jl : ja.value("attenuation_lengths", json::array()))
+                a.lengths.push_back(CXFluxAttenuationLength{jl.value("energy_keV", 0.), jl.value("length_cm", 0.), jl.value("error_cm", 0.)});
+            c.absorbers.push_back(a);
+        }
         if (j.contains("fit"))
         {
             const json &jf = j["fit"];
@@ -1469,6 +1536,30 @@ bool CXAnalysisSuite::ComputeRunFlux(int run_id, string &error)
         return false;
     r->flux.computed_at = Now();
     return true;
+}
+
+bool CXAnalysisSuite::FillRunTime(int run_id, string *note)
+{
+    auto *r = GetRun(run_id);
+    if (r == nullptr || r->flux.run_time > 0.) return false;
+    string file = GetRunFluxFile(*r);
+    if (file.empty() || gSystem->AccessPathName(file.c_str())) return false;
+    double t = 0.;
+    string n, error;
+    if (!CXFlux::ReadRunTime(file, t, n, error) || !(t > 0.)) return false;
+    r->flux.run_time  = t;
+    r->flux.time_mode = "run_info";
+    r->flux.time_file = file;
+    if (note) *note = n;
+    return true;
+}
+
+int CXAnalysisSuite::FillRunTimes()
+{
+    int n = 0;
+    for (auto &r : fRuns)
+        if (FillRunTime(r.id)) n++;
+    return n;
 }
 
 // ====================================================================== snapshots

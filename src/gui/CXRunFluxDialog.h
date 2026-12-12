@@ -10,6 +10,7 @@
 
 #include "TGFrame.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,10 @@ class TH1D;
 class CXRunFluxDialog : public TGTransientFrame
 {
   public:
+    //! Called once when the dialog closes: accepted (OK) and the edited flux (also on Cancel: the run file may
+    //! have received objects)
+    using Done = std::function<void(Bool_t accepted, const CXRunFlux &flux)>;
+
     //! What the dialog needs to know about the run
     struct RunInfo
     {
@@ -52,11 +57,10 @@ class CXRunFluxDialog : public TGTransientFrame
     };
 
     RunInfo fRun;
-    const CXFluxCalibration &fCal;
+    CXFluxCalibration fCal;  ///< copy: updated by SetCalibration
     double fFWHMTolerance;
     CXRunFlux fFlux;         ///< being edited
-    CXRunFlux *fResult;      ///< written on OK
-    Bool_t *fAccepted;
+    Done fDone;              //! result callback
     std::unique_ptr<TH1D> fPendingShape; ///< chosen beam shape, written into the run file at Compute / OK
 
     TGComboBox *fRunFile     = nullptr;
@@ -65,6 +69,8 @@ class CXRunFluxDialog : public TGTransientFrame
     TGLabel *fMonitorSource  = nullptr;
     TGTextEntry *fTime       = nullptr;
     TGLabel *fTimeSource     = nullptr;
+    TGTextEntry *fLive       = nullptr;
+    TGTextEntry *fLiveErr    = nullptr;
     TGLabel *fShapeSource    = nullptr;
     TGTextView *fResults     = nullptr;
 
@@ -77,10 +83,19 @@ class CXRunFluxDialog : public TGTransientFrame
     void ShowResults();
 
   public:
-    //! Modal: returns when closed. accepted tells if flux was replaced
+    //! Not modal (so the plots it draws can be used while it is open): done is called when it closes
     CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const CXFluxCalibration &cal, double fwhm_tolerance,
-                    CXRunFlux *flux, Bool_t *accepted);
+                    const CXRunFlux &flux, Done done);
     ~CXRunFluxDialog() override;
+
+    //! The suite's flux calibration changed while the dialog is open: a computed flux must be computed again
+    void SetCalibration(const CXFluxCalibration &cal);
+    //! Calls done (once) and closes
+    void Finish(Bool_t accepted);
+    //! Closed by the window manager: as Cancel
+    void CloseWindow() override { Finish(kFALSE); }
+    //! The receiver of done is gone (suite closed): close without calling it
+    void Detach() { fDone = nullptr; }
 
     void HandleButtons(Int_t id = -1);
 
