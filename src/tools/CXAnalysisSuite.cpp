@@ -657,6 +657,9 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
         {
             auto &js                            = j["settings"];
             s->fSettings.detector_field_regex = js.value("detector_field_regex", s->fSettings.detector_field_regex);
+            // the old default reads the same names as the new one, which also reads addbackE_C1+C5
+            if (s->fSettings.detector_field_regex == CXSuiteSettings::kOldDetectorFieldRegex)
+                s->fSettings.detector_field_regex = CXSuiteSettings().detector_field_regex;
             s->fSettings.detector_token_regex = js.value("detector_token_regex", s->fSettings.detector_token_regex);
             s->fSettings.beam_energy_regex    = js.value("beam_energy_regex", s->fSettings.beam_energy_regex);
             s->fSettings.beam_energy_unit     = js.value("beam_energy_unit_keV", s->fSettings.beam_energy_unit);

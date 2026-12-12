@@ -80,8 +80,11 @@ struct CXFitRecord
 
 struct CXSuiteSettings
 {
-    /// Applied to the histogram name: capture group 1 holds the detector part (c1c5_abE -> c1c5)
-    std::string detector_field_regex = "^([^_]+)";
+    /// Applied to the histogram name: capture group 1 holds the detector part, the first run of detector names,
+    /// optionally joined by '+' (c1c5_abE -> c1c5, addbackE_C1+C5 -> C1+C5)
+    std::string detector_field_regex = "([A-Za-z]+[0-9]+(?:\\+?[A-Za-z]+[0-9]+)*)";
+    /// The default detector_field_regex of older versions: suites still using it get the new default
+    static constexpr const char *kOldDetectorFieldRegex = "^([^_]+)";
     /// Splits the detector part into detector names (c1c5 -> c1, c5)
     std::string detector_token_regex = "[A-Za-z]+[0-9]+";
     /// Applied to the file name: capture group 1 holds the beam energy (70Ge_6.77MeV.cal.hists.root -> 6.77)

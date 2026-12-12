@@ -136,7 +136,7 @@ A detector that is still used by a fit cannot be deleted.
 The dialog fills in what it can work out:
 
 - **Run**: the suite first looks for a run that already lists this file. If none does, it reads the beam energy from the file name (e.g. `70Ge_6.77MeV.cal.hists.root` → 6770 keV) and picks a run with that energy within 0.5 keV. Choose **\<new run\>** to create one; its beam energy is pre-filled from the file name.
-- **Detectors**: read from the histogram name, e.g. `c1c5_abE` → `C1 C5` and `b3_abE` → `B3`. You can edit the list, separating names with spaces or `+`.
+- **Detectors**: read from the histogram name, e.g. `c1c5_abE` → `C1 C5`, `b3_abE` → `B3` and `addbackE_C1+C5` → `C1 C5`. You can edit the list, separating names with spaces or `+`.
 - **One row per fitted peak**, each with:
   - a check box: untick it to skip that peak;
   - a **peak type**: full-energy, single-escape, double-escape, sum or other;
@@ -605,7 +605,7 @@ The **Settings** button opens these fields:
 |---|---|---|
 | Target nucleus | (from New) | Label only. |
 | Nuclear mass M (u) | from the tkn database | Nuclear (not atomic) mass, used by the recoil correction. If you change the nucleus and leave the mass unchanged, the mass of the new nucleus is taken from the database. |
-| Detector part of the histogram name | `^([^_]+)` | Regular expression; group 1 is the part of the name that holds the detectors (`c1c5` in `c1c5_abE`). |
+| Detector part of the histogram name | `([A-Za-z]+[0-9]+(?:\+?[A-Za-z]+[0-9]+)*)` | Regular expression; group 1 is the part of the name that holds the detectors: the first run of detector names, optionally joined by `+` (`c1c5` in `c1c5_abE`, `C1+C5` in `addbackE_C1+C5`). Suites that still had the old default, `^([^_]+)`, get this one when opened: it reads the same names, and the summed ones too. |
 | Detector names in that part | `[A-Za-z]+[0-9]+` | Every match is one detector (`c1`, `c5`), converted to upper case. |
 | Beam energy in the file name | `([0-9]+(\.[0-9]+)?) *MeV` | Group 1 is the beam energy. |
 | keV per unit of the captured beam energy | 1000 | `6.77` MeV → 6770 keV. |
