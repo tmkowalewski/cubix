@@ -343,7 +343,7 @@ Fits not attached to any transition or known line are listed under **Unassigned 
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot gammas/keV** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)). The run's line in the tree and its details show its target.
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)). The run's line in the tree and its details show its target.
 
 ---
 
@@ -399,21 +399,54 @@ The choice matters little at 90°, but can reach a few hundredths of a keV at ba
 
 ## 12. Beam flux
 
-For each run, the suite can turn the beam-monitor counts into the number of beam γ rays per keV on target. It stores the result in the run's histogram file and can draw it over any open spectrum, so you can see which energies the beam excites.
+For each run, the suite can turn the beam-monitor counts into the true number of beam γ rays at the target, per keV and per second. It stores the result in the run's histogram file and can draw it over any open spectrum, so you can see which energies the beam excites.
 
 The calculation:
 
-1. **N_γ = C(E_beam) × M.** M is the beam-monitor (MPAD) count for the run. C(E) is the flux calibration: the number of γ rays recorded by the 100 %-efficient MOLLY detector (background corrected) per monitor count, for a beam with centroid E.
-2. The run's **beam shape** (the unfolded energy distribution of the beam) is scaled so that its integral is N_γ. Without a beam shape, a Gaussian centred on the beam energy, with the run's FWHM, is used.
-3. **Gammas/keV** = the scaled shape divided by the bin width (keV).
+1. **N_MOLLY = C(E_beam) × M.** M is the beam-monitor (MPAD) count for the run. C(E) is the flux calibration: the counts in the reference detector (MOLLY, background corrected) per monitor count, for a beam with centroid E.
+2. **Efficiency of MOLLY.** The true γ rays reaching MOLLY are N_MOLLY / ε(E). ε(E) is interpolated linearly in a table you enter.
+3. **Attenuation between the target and MOLLY.** The absorbers between them (e.g. a copper attenuator, air) transmit T(E) = exp(−Σ x/λ(E)), with thickness x and attenuation length λ for each material. MOLLY is downstream of the target, so the γ rays at the target are N_MOLLY / (ε·T).
+4. ε and T are evaluated in each bin of the run's **beam shape** (the unfolded energy distribution of the beam). Without a beam shape, a Gaussian centred on the beam energy, with the run's FWHM, is used. The shape s(E) is scaled so that Σ s·ε·T = N_MOLLY: each bin then holds the γ rays at the target.
+5. **Live fraction.** The total is divided by the live fraction f_L of the acquisition (default 1): **N_γ = C·M / (⟨ε⟩·⟨T⟩·f_L)**, the γ rays at the target during the run.
+6. **Flux Φ = N_γ / t**, with t the run time, in γ/s. Gammas/keV and gammas/(keV·s) are the scaled shape divided by the bin width (keV) and by t.
 
-The relative errors of C and M are added in quadrature.
+**Uncertainties (Bayesian).** Every uncertain input is sampled from its posterior, the same way as the target areal density. Each input x ± s is a Gaussian likelihood for its true value, with a flat prior on its physical range:
+
+| Input | Posterior draw |
+|---|---|
+| MPAD counts M | M ± √M (or the error you typed), M > 0 |
+| C(E_beam) | From the calibration fit's posterior. The polynomial coefficients are multivariate Gaussian (mean and covariance of the least-squares or Bayesian fit), so C at the beam energy is Gaussian. C > 0. |
+| MOLLY efficiency | Each table point drawn independently, in ]0, 1]. Between two points, ε is the straight line between the two **drawn** values, so its spread comes from both neighbours, weighted by how close they are. Outside the table, the nearest drawn point is used. |
+| Thicknesses | x ± s, x > 0 |
+| Attenuation lengths | The errors of one absorber's table are systematic: each draw shifts the whole table, λ_j + z·s_j, with one standard-normal z per absorber, truncated so every λ stays positive. This fits a blanket error, e.g. 5 % on every NIST value. Absorbers are independent. |
+| Live fraction f_L | In ]0, 1], when it has an error |
+| Run time t | Exact |
+
+How the result is computed:
+
+- **One draw of the inputs gives the whole chain:** C·M, then ε and T in every bin of the beam shape, then the γ rays at the target per bin, N_γ, and Φ = N_γ/t.
+- **Sampling is exact.** cubix uses 20000 independent draws with a fixed seed, so the same inputs always give the same result. No Markov chain is needed.
+- **Every result is a posterior summary.** C(E_beam), the MOLLY counts, ε and T (averaged over the beam), N_γ and Φ are reported as posterior mean ± sd, with the 68.27 % credible interval for T, N_γ and Φ.
+- **Each bin of the written spectra holds the posterior mean.** Its error is the posterior sd. The bins are correlated through the shared inputs, so their errors must not be added in quadrature.
+- **Large errors make the posterior skewed.** The mean then differs from the value at the central inputs (⟨1/T⟩ > 1/T), and the credible interval is asymmetric. Linear propagation can't show this.
+
+### The *Beam flux* folder
+
+The suite tree has a **Beam flux** folder, below *Runs*, with two items. Click an item to open its window:
+
+| Item | Opens |
+|---|---|
+| **Calibration C(E) = MOLLY / MPAD counts** (number of points, segments fitted) | **Flux calibration** |
+| **Flux corrections** (MOLLY efficiency: number of points or *not given (1)*; the absorbers and their thicknesses) | **Flux corrections** |
+
+The plots are drawn from buttons in those windows. The flux windows (calibration, corrections, and each run's **Beam flux…**) are not modal: they stay open next to their plots, which you can zoom and right-click as usual, and the rest of cubix stays usable. Each window applies its changes to the suite when you press **OK**. Clicking an item whose window is already open brings that window to the front. The calibration window changes only the calibration, and the corrections window only the corrections, so both can be open at once. When the calibration or the corrections change, an open **Beam flux…** window of a run marks its computed flux as out of date. Closing the suite closes these windows without applying them. Selecting the folder shows the calibration and the corrections in the details pane. The right-click menu of the folder and its items has **Flux calibration…** and **Flux corrections (MOLLY efficiency, absorbers)…**.
 
 ### Flux calibration
 
-There is one calibration per suite. To open it, right-click the suite or the **Runs** folder and choose **Flux calibration…**.
+There is one calibration per suite. To open it, click the **Calibration** item of the *Beam flux* folder, or right-click the suite or the folder and choose **Flux calibration…**.
 
 - **Beam monitor:** the monitor's name (default `MPAD`), used in the labels.
+- **Reference detector:** the detector whose counts C gives (default `MOLLY`), used in the labels.
 - **Points:** one point per line, `E(keV)  C  [dC]`. A point without dC gets **5 % of C**. **Import points…** reads a text or CSV file with columns E, C and optionally dC, in MeV or keV. The file dialog shows `.csv` files first; switch its type to see `.txt`, `.dat` or all files.
 - **Segments:** one polynomial per line, `Emin  Emax  degree  [label]`, in keV. Use one segment per FEL mirror configuration: C(E) jumps when the mirrors change, so a single polynomial can't follow it. Segments must not overlap.
 - **Fitting Method**, as in the Peak Fitter:
@@ -421,12 +454,27 @@ There is one calibration per suite. To open it, right-click the suite or the **R
   - **Least squares:** the weighted fit only.
   - **MCMC steps** and **Burn-in** set the chain. **Band level (%)** sets the band: a credible interval for a Bayesian fit, a confidence interval for least squares.
 - **Fit and plot** fits every segment and draws the points, the curves, their bands (a light tint of the curve's colour), the segment boundaries and a star at each run's beam energy. The plot and the Fit box show χ²/ν for each segment.
+- **Draw current fit** plots the last fit without fitting again: the one made in the window, else the one stored in the suite.
 - **Show MCMC plots**, after a Bayesian fit, opens one window with a row per segment: the traces of the segment's coefficients on one graph (each in its own band, with its own axis) and their posteriors to the right, as in the Peak Fitter's MCMC plots.
 - **OK** keeps the last fit if nothing has changed since; otherwise it fits again.
 
 The polynomials use x = E/MeV. The fit settings and each segment's band are stored in `suite.json`.
 
 A beam energy outside every segment is extrapolated from the nearest segment, with a warning.
+
+### Flux corrections
+
+Click the **Flux corrections** item, or choose **Flux corrections…** from the folder's menu. All values may have an optional error.
+
+- **MOLLY full-energy efficiency:** one point per line, `E(keV)  efficiency  [error]`. **Import efficiency…** reads a text or CSV file with these columns, in keV or MeV. The efficiency is interpolated linearly; outside the table, the nearest point is used, with a warning. The plot shows the posterior mean and its 68 % credible band. The band narrows between points because the points are drawn independently. With no table, ε = 1 is assumed, with a warning.
+- **Absorbers target → MOLLY:** one per line, `name  thickness(cm)  [error]`. Names have no spaces. These are the materials the beam crosses after the target and before MOLLY: attenuators in front of MOLLY, air, windows, the target itself (half its thickness for the flux averaged over the target), and so on. Leave out any loss already included in C(E).
+- **Attenuation lengths:** `name  E(keV)  λ(cm)  [error]`, one line per absorber and energy. λ = 1/(μ/ρ · ρ), e.g. from the NIST XCOM tables. One energy: λ is constant. Several: λ is interpolated in log-log, and the nearest value is used outside the table, with a warning.
+- **Import absorbers…** reads a text or CSV file with columns `name, thickness [, error]`, in cm, mm or m. An absorber already in the table gets the new thickness and keeps its attenuation lengths.
+- **Import lengths…** reads a text or CSV file with columns `name, E, λ [, error]`, or `E, λ [, error]` for one absorber whose name you give, e.g. a table exported for one material. E is in keV or MeV, λ in cm, mm or m. The lengths of each absorber in the file replace its old ones. An absorber that isn't in the table yet is added with a thickness of 0, with a warning to set it.
+- In all imports, `,`, `;` and tabs separate columns, quotes are ignored, and lines that do not start with the expected columns (headers) are skipped.
+- **Plot efficiency** and **Plot transmission** draw the tables with the run energies marked. The transmission plot shows the posterior mean of the total and its 68 % credible band, sampled as described above. The box at the bottom shows ε and T at each run's beam energy, with T as posterior mean ± sd and its credible interval.
+
+**OK** stores the corrections and recomputes the flux of every run that was already computed.
 
 ### Run flux
 
@@ -436,12 +484,15 @@ Right-click a run and choose **Beam flux…**.
 |---|---|
 | Histogram file of the run | One of the run's files; the file open in the file list is proposed. The flux objects are written into it. |
 | Monitor counts and error | Typed in, or **From histogram…**. For a 1D histogram, every bin is summed. For a 2D histogram (Y = channel, X = ADC or energy), the chosen channel's Y bin is summed over all of X. |
-| Run time (s) | Typed in, or **From run_info**: the `run_info/run_time` parameter written by CALib, which is summed wall-clock time without pauses, not live time. cubix says so when only some sub-runs had times. Run time is only used to show the rate (γ/s). |
+| Run time t (s) | Read automatically from `run_info/run_time` of the run file: written by CALib, it is the summed wall-clock time without pauses, not live time. **From run_info** reads it again, and you can type it in when the file has none. cubix says so when only some sub-runs had times. Without a run time, only N_γ is computed, not the flux. |
+| Live fraction f_L and error | Typed in; default 1, must be in ]0, 1]. |
 | Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. **None (Gaussian)**: no measured shape, so a Gaussian with the run's FWHM, centred on the beam energy, is used. If the run has no FWHM, the default FWHM from the settings is used, with a warning. |
 
-**Compute** calculates the flux and writes `flux/gamma_per_keV`. **Plot gammas/keV** draws it. **OK** stores the inputs and results in the suite.
+**Compute** calculates the flux and writes `flux/gamma_per_keV` (γ at the target per keV, over the whole run) and, when the run time is known, `flux/gamma_per_keV_s` (per keV and second). **Plot flux** draws the per-second spectrum (or the per-run one without a run time), with Φ. **OK** stores the inputs and results in the suite.
 
-**Your run files are never changed, apart from the `flux/` folder.** cubix adds that folder and replaces only `flux/beam_shape` and `flux/gamma_per_keV` inside it. Nothing else in the file is modified.
+**Run times are filled in automatically.** When a suite is opened, every run without a run time gets it from `run_info` of its histogram file (its flux file, else its first file). The same happens when you add a run or save a fit from a new file. Runs whose file has no `run_info` keep 0 until you type the time in **Beam flux…**.
+
+**Your run files are never changed, apart from the `flux/` folder.** cubix adds that folder and replaces only `flux/beam_shape`, `flux/gamma_per_keV` and `flux/gamma_per_keV_s` inside it. Nothing else in the file is modified.
 
 **FWHM check.** cubix measures the beam shape's FWHM directly from the histogram, without fitting a function:
 
@@ -453,7 +504,9 @@ With the Gaussian, there is nothing to check: the results say the shape was assu
 
 The run's FWHM is **not** replaced. If the two differ by more than the tolerance in the settings (default 5 %), the results show a warning. They also warn if the centroid is far from the run's beam energy.
 
-The run's details pane shows the flux summary: inputs, C(E_beam), N_γ, the rate, the measured centroid and FWHM, and any warnings.
+The run's details pane shows the flux summary: inputs, C(E_beam), the MOLLY counts, the efficiency and transmission averaged over the beam, N_γ at the target, the flux Φ in γ/s, the live fraction, the measured centroid and FWHM, and any warnings.
+
+A flux computed with an older cubix (before the efficiency, attenuation and live-fraction corrections) is shown as not computed: compute it again.
 
 ### Overlay on a spectrum
 
@@ -462,7 +515,7 @@ To draw the run's gammas/keV over the histogram, use either of these:
 - right-click a 1D histogram and choose **Overlay beam flux**;
 - right-click the run in the tree and choose **Overlay beam flux on the selected pad**.
 
-The overlay has a fixed scale, in the units of the histogram: its maximum is drawn at 1.25 times the tallest bin of the histogram in the beam energy range (where the flux is at least 1 % of its maximum, ±3σ for a Gaussian beam). It is not rescaled when you zoom, so it moves with the data, in linear and log y scale. When the overlay is added, the histogram's y range is raised if needed so the flux peak is visible; removing the overlay restores it. The overlay is green. Its axis, on the right edge of the frame, gives the values in γ/keV: ticks point into the plot and the labels sit just outside it. The pad's right margin is widened for the labels while the overlay is shown, and restored when it is removed. Choose the entry again to remove the overlay.
+The overlay has a fixed scale, in the units of the histogram: its maximum is drawn at 1.25 times the tallest bin of the histogram in the beam energy range (where the flux is at least 1 % of its maximum, ±3σ for a Gaussian beam). It is not rescaled when you zoom, so it moves with the data, in linear and log y scale. When the overlay is added, the histogram's y range is raised if needed so the flux peak is visible; removing the overlay restores it. The overlay is green. Its axis, on the right edge of the frame, gives the values in γ/keV: ticks point into the plot and the labels sit just outside it. The pad's right margin is widened for the labels while the overlay is shown, and restored when it is removed. The overlay shows γ/(keV·s) when the run time is known, else γ/keV over the run. Choose the entry again to remove the overlay.
 
 The run is chosen in this order:
 
@@ -577,13 +630,13 @@ MySuite/
 └── fits.root      snapshot of each fit: obs<ID>_hist, obs<ID>_fit, obs<ID>_bkg, obs<ID>_peak
 ```
 
-The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape` and `gamma_per_keV` (see [§12](#12-beam-flux)).
+The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `gamma_per_keV` and `gamma_per_keV_s` (see [§12](#12-beam-flux)).
 
 - `suite.json` is human-readable and written atomically: a temporary file is renamed over the old one, so a crash cannot leave a half-written file.
 - The mass is stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading).
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the known lines. Each fit has a `peak_type` and a `known_line` id (−1 for none).
-- `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances. Each run has a `flux` object with its inputs and results.
+- `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s` and `live_fraction`) and results (including `n_gamma_at_target` and `rate_per_s`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
@@ -596,7 +649,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
-- The flux error includes only the errors of C(E) and of the monitor counts. The beam shape is treated as exact.
+- The flux posterior includes the errors of C(E), the monitor counts, the efficiency, the transmission and the live fraction. The beam shape and the run time are treated as exact.
 
 ---
 
@@ -620,6 +673,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
 | Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check, overlay | ✅ |
 | Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
+| Beam flux corrections: *Beam flux* tree folder, MOLLY efficiency, absorbers target → MOLLY (with CSV import), live fraction, run time from run_info filled in automatically, flux in γ/s | ✅ |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*

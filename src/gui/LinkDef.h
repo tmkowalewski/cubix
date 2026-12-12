@@ -42,5 +42,6 @@
 #pragma link C++ class CXFluxCalibrationDialog+;
 #pragma link C++ class CXTargetDialog+;
 #pragma link C++ class CXRunFluxDialog+;
+#pragma link C++ class CXFluxCorrectionsDialog+;
 #pragma link C++ class CXFluxOverlay+;
 #endif

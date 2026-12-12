@@ -41,6 +41,7 @@
 #include "CXDialogBox.h"
 #include "CXFit.h"
 #include "CXFluxCalibrationDialog.h"
+#include "CXFluxCorrectionsDialog.h"
 #include "CXFluxOverlay.h"
 #include "CXRunFluxDialog.h"
 #include "CXTargetDialog.h"
@@ -90,7 +91,8 @@ namespace
         kM_TargetEdit,
         kM_TargetCopy,
         kM_TargetPosterior,
-        kM_TargetDelete
+        kM_TargetDelete,
+        kM_FluxCorrections
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -234,8 +236,40 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
 
 CXSuiteManager::~CXSuiteManager()
 {
+    // open flux dialogs must not call back into a deleted manager
+    if (fFluxCalDialog) fFluxCalDialog->Detach();
+    if (fFluxCorrDialog) fFluxCorrDialog->Detach();
+    for (auto &[id, d] : fRunFluxDialogs) d->Detach();
     delete fSuite;
     delete fContextMenu;
+}
+
+void CXSuiteManager::CloseFluxDialogs()
+{
+    if (fFluxCalDialog)
+    {
+        fFluxCalDialog->Detach();
+        fFluxCalDialog->DeleteWindow();
+    }
+    if (fFluxCorrDialog)
+    {
+        fFluxCorrDialog->Detach();
+        fFluxCorrDialog->DeleteWindow();
+    }
+    for (auto &[id, d] : fRunFluxDialogs)
+    {
+        d->Detach();
+        d->DeleteWindow();
+    }
+    fFluxCalDialog  = nullptr;
+    fFluxCorrDialog = nullptr;
+    fRunFluxDialogs.clear();
+}
+
+void CXSuiteManager::UpdateRunFluxDialogs()
+{
+    if (fSuite == nullptr) return;
+    for (auto &[id, d] : fRunFluxDialogs) d->SetCalibration(fSuite->fFluxCalibration);
 }
 
 const TGWindow *CXSuiteManager::DialogParent()
@@ -305,8 +339,11 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
         gbash_color->ErrorMessage(Form("Analysis suite not opened: %s", error.c_str()));
         return false;
     }
+    CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
+    // runs without a run time: from run_info of their file (saved with the next change of the suite)
+    if (int n = fSuite->FillRunTimes()) gbash_color->InfoMessage(Form("Run time read from run_info for %d run(s)", n));
     fRefs.clear();
     fSelected = TreeRef();
     while (TGListTreeItem *it = fTree->GetFirstItem()) fTree->DeleteItem(it);
@@ -390,6 +427,7 @@ void CXSuiteManager::NewSuite()
         gbash_color->ErrorMessage(Form("Analysis suite not created: %s", error.c_str()));
         return;
     }
+    CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
     fRefs.clear();
@@ -425,6 +463,7 @@ void CXSuiteManager::CloseSuite()
     gbash_color->InfoMessage(Form("Analysis suite closed: %s", fSuite->fName.c_str()));
     ForgetSuite(); // closed by hand: not reopened at the next launch
     ClearMarkers();
+    CloseFluxDialogs();
     delete fSuite;
     fSuite = nullptr;
     fSelected = TreeRef();
@@ -641,6 +680,26 @@ void CXSuiteManager::RefreshTree()
             AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
         }
 
+        // beam flux: calibration and corrections
+        {
+            const auto &cal = fSuite->fFluxCalibration;
+            int nfit        = 0;
+            for (auto &sg : cal.segments)
+                if (sg.fitted) nfit++;
+            folder = AddTreeItem(root, "Beam flux", make(kFluxFolder), open);
+            AddTreeItem(folder,
+                        Form("Calibration C(E) = %s / %s counts  (%zu points, %d/%zu segments fitted)", cal.reference.c_str(),
+                             cal.monitor.c_str(), cal.points.size(), nfit, cal.segments.size()),
+                        make(kFluxCalibrationItem), open, "h1_t.xpm");
+            TString abs;
+            for (auto &a : cal.absorbers) abs += Form("%s%s %g cm", abs.IsNull() ? "" : ", ", a.name.c_str(), a.thickness);
+            TString eff = cal.efficiency.empty() ? TString("not given (1)") : TString::Format("%zu points", cal.efficiency.size());
+            AddTreeItem(folder,
+                        Form("Flux corrections  (%s efficiency: %s; absorbers: %s)", cal.reference.c_str(), eff.Data(),
+                             abs.IsNull() ? "none" : abs.Data()),
+                        make(kFluxCorrectionsItem), open, "h1_t.xpm");
+        }
+
         // detectors
         folder = AddTreeItem(root, Form("Detectors (%zu)", fSuite->fDetectors.size()), make(kDetectorsFolder), open);
         for (auto &d : fSuite->fDetectors)
@@ -786,7 +845,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
             s << "\n";
         } else
             s << "Target: not set (Edit run...)\n";
-        s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor);
+        s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor, fSuite->fFluxCalibration.reference);
         break;
     }
     case kTargetItem:
@@ -801,6 +860,29 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         s << "\n";
         break;
     }
+    case kFluxFolder:
+    case kFluxCalibrationItem:
+    {
+        const auto &cal = fSuite->fFluxCalibration;
+        s << "Flux calibration: C(E) = " << cal.reference << " counts per " << cal.monitor << " count\n"
+          << cal.points.size() << " points, fit: " << (cal.fit.method == "bayesian" ? "Bayesian" : "least squares") << "\n";
+        for (auto &sg : cal.segments)
+        {
+            s << Form("%s [%g, %g] keV, pol%d: ", sg.label.empty() ? "segment" : sg.label.c_str(), sg.emin, sg.emax, sg.degree);
+            if (!sg.fitted)
+                s << "not fitted\n";
+            else
+                s << Form("%d points, chi2/ndf = %.3g/%d\n", sg.npoints, sg.chi2, sg.ndf);
+        }
+        s << "\nGammas at the target = C(E) x " << cal.monitor << " counts / " << cal.reference
+          << " efficiency / transmission, divided by t x f_L for the flux.\n";
+        if (ref.kind == kFluxFolder) s << "\n" << CXFlux::CorrectionsSummary(cal);
+        s << "\nClick an item to edit it.";
+        break;
+    }
+    case kFluxCorrectionsItem:
+        s << CXFlux::CorrectionsSummary(fSuite->fFluxCalibration) << "\nClick to edit.";
+        break;
     case kDetectorItem:
     {
         auto *d = fSuite->GetDetector(ref.name);
@@ -967,6 +1049,18 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         if (fMarkBranches->GetState() == kButtonDown) RedrawMarkers();
     }
 
+    // flux items open their dialog (not modal: it returns at once, its OK applies the result later)
+    if (btn == kButton1 && ref->kind == kFluxCalibrationItem)
+    {
+        EditFluxCalibration();
+        return;
+    }
+    if (btn == kButton1 && ref->kind == kFluxCorrectionsItem)
+    {
+        EditFluxCorrections();
+        return;
+    }
+
     if (btn != kButton3) return;
 
     fMenuTarget = *ref;
@@ -986,9 +1080,13 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddSeparator();
         m->AddEntry("Close suite", kM_SuiteClose);
         break;
-    case kRunsFolder:
-        m->AddEntry("Add run...", kM_AddRun);
+    case kRunsFolder: m->AddEntry("Add run...", kM_AddRun); break;
+    case kFluxFolder:
+    case kFluxCalibrationItem:
+    case kFluxCorrectionsItem:
         m->AddEntry("Flux calibration...", kM_FluxCalibration);
+        m->AddEntry(Form("Flux corrections (%s efficiency, absorbers)...", fSuite->fFluxCalibration.reference.c_str()),
+                    kM_FluxCorrections);
         break;
     case kDetectorsFolder: m->AddEntry("Add detector...", kM_AddDetector); break;
     case kTargetsFolder: m->AddEntry("Add target...", kM_TargetAdd); break;
@@ -1012,7 +1110,7 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
     case kRunItem:
         m->AddEntry("Edit run...", kM_RunEdit);
         m->AddEntry("Beam flux...", kM_RunFlux);
-        m->AddEntry("Plot gammas/keV", kM_RunFluxPlot);
+        m->AddEntry("Plot flux", kM_RunFluxPlot);
         m->AddEntry("Overlay beam flux on the selected pad", kM_RunFluxOverlay);
         {
             auto *r = fSuite->GetRun(ref->id);
@@ -1102,6 +1200,7 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_SuiteSettings: EditSettings(); return;
     case kM_SuiteClose: CloseSuite(); return;
     case kM_FluxCalibration: EditFluxCalibration(); return;
+    case kM_FluxCorrections: EditFluxCorrections(); return;
     case kM_RunFlux: EditRunFlux(target.id); return;
     case kM_RunFluxPlot: PlotRunFlux(target.id); return;
     case kM_RunFluxOverlay:
@@ -1493,6 +1592,7 @@ Bool_t CXSuiteManager::EditRun(int run_id)
     r->target_id   = tg ? tg->id : -1;
     r->name        = name.Data();
     r->beam_energy = e;
+    fSuite->FillRunTime(r->id); // a new file: its run_info gives the run time
     r->beam_fwhm   = w;
     r->notes       = notes.Data();
     sort(fSuite->fRuns.begin(), fSuite->fRuns.end(),
@@ -2195,6 +2295,7 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
     if (!fSuite->GetBeamWindow(run_id, wlo, run_emax)) run_emax = -1.;
     if (!file.IsNull() && find(run->files.begin(), run->files.end(), file.Data()) == run->files.end())
         run->files.push_back(file.Data());
+    fSuite->FillRunTime(run_id);
 
     // ---- peaks
     int nsaved = 0;
@@ -2820,51 +2921,114 @@ void CXSuiteManager::DrawCoverage()
 void CXSuiteManager::EditFluxCalibration()
 {
     if (fSuite == nullptr) return;
+    if (fFluxCalDialog)
+    {
+        fFluxCalDialog->RaiseWindow();
+        return;
+    }
     vector<double> energies;
     for (auto &r : fSuite->fRuns) energies.push_back(r.beam_energy);
-    CXFluxCalibration cal = fSuite->fFluxCalibration;
-    Bool_t ok = kFALSE;
-    new CXFluxCalibrationDialog(DialogParent(), &cal, energies, &ok);
-    if (!ok) return;
-    fSuite->fFluxCalibration = cal;
-    Commit();
+    fFluxCalDialog = new CXFluxCalibrationDialog(DialogParent(), fSuite->fFluxCalibration, energies,
+                                                 [this](Bool_t ok, const CXFluxCalibration &cal) {
+                                                     fFluxCalDialog = nullptr;
+                                                     if (!ok || fSuite == nullptr) return;
+                                                     // only the calibration: the corrections have their own dialog
+                                                     auto &c     = fSuite->fFluxCalibration;
+                                                     c.monitor   = cal.monitor;
+                                                     c.reference = cal.reference;
+                                                     c.notes     = cal.notes;
+                                                     c.points    = cal.points;
+                                                     c.segments  = cal.segments;
+                                                     c.fit       = cal.fit;
+                                                     UpdateRunFluxDialogs();
+                                                     Commit();
+                                                 });
+}
+
+void CXSuiteManager::EditFluxCorrections()
+{
+    if (fSuite == nullptr) return;
+    if (fFluxCorrDialog)
+    {
+        fFluxCorrDialog->RaiseWindow();
+        return;
+    }
+    vector<double> energies;
+    for (auto &r : fSuite->fRuns) energies.push_back(r.beam_energy);
+    fFluxCorrDialog = new CXFluxCorrectionsDialog(DialogParent(), fSuite->fFluxCalibration, energies,
+                                                  [this](Bool_t ok, const CXFluxCalibration &cal) {
+                                                      fFluxCorrDialog = nullptr;
+                                                      if (!ok || fSuite == nullptr) return;
+                                                      fSuite->fFluxCalibration.efficiency = cal.efficiency;
+                                                      fSuite->fFluxCalibration.absorbers  = cal.absorbers;
+                                                      // the fluxes computed with the old corrections are out of date
+                                                      int n = 0;
+                                                      for (auto &r : fSuite->fRuns)
+                                                          if (r.flux.computed)
+                                                          {
+                                                              string error;
+                                                              if (fSuite->ComputeRunFlux(r.id, error))
+                                                                  n++;
+                                                              else
+                                                                  gbash_color->WarningMessage(
+                                                                      Form("Run %s: flux not recomputed: %s", r.name.c_str(), error.c_str()));
+                                                          }
+                                                      if (n)
+                                                          gbash_color->InfoMessage(
+                                                              Form("Flux recomputed for %d run(s) with the new corrections", n));
+                                                      UpdateRunFluxDialogs();
+                                                      Commit();
+                                                  });
 }
 
 void CXSuiteManager::EditRunFlux(int run_id)
 {
     auto *r = fSuite ? fSuite->GetRun(run_id) : nullptr;
     if (r == nullptr) return;
+    auto open = fRunFluxDialogs.find(run_id);
+    if (open != fRunFluxDialogs.end())
+    {
+        open->second->RaiseWindow();
+        return;
+    }
     CXRunFluxDialog::RunInfo info;
-    info.name        = r->name;
-    info.beam_energy = r->beam_energy;
-    info.beam_fwhm   = r->beam_fwhm;
+    info.name         = r->name;
+    info.beam_energy  = r->beam_energy;
+    info.beam_fwhm    = r->beam_fwhm;
     info.default_fwhm = fSuite->fSettings.beam_fwhm_rel * r->beam_energy;
-    info.files       = r->files;
+    info.files        = r->files;
     if (fMainWindow) info.preferred_file = fMainWindow->GetCurrentFileName().Data();
 
-    CXRunFlux flux = r->flux;
-    Bool_t ok      = kFALSE;
-    new CXRunFluxDialog(DialogParent(), info, fSuite->fFluxCalibration, fSuite->fSettings.flux_fwhm_tolerance, &flux,
-                        &ok);
-
-    // the dialog may have added objects to the run file (even when cancelled): refresh the file list showing it
-    if (fMainWindow && !flux.run_file.empty() && fMainWindow->GetCurrentFileName() == flux.run_file.c_str())
-        fMainWindow->OpenFile(flux.run_file.c_str());
-    if (!ok) return;
-    r        = fSuite->GetRun(run_id);
-    r->flux  = flux;
-    Commit();
+    fRunFluxDialogs[run_id] = new CXRunFluxDialog(
+        DialogParent(), info, fSuite->fFluxCalibration, fSuite->fSettings.flux_fwhm_tolerance, r->flux,
+        [this, run_id](Bool_t ok, const CXRunFlux &flux) {
+            fRunFluxDialogs.erase(run_id);
+            // the dialog may have added objects to the run file (even when cancelled): refresh the file list showing it
+            if (fMainWindow && !flux.run_file.empty() && fMainWindow->GetCurrentFileName() == flux.run_file.c_str())
+                fMainWindow->OpenFile(flux.run_file.c_str());
+            if (!ok || fSuite == nullptr) return;
+            auto *run = fSuite->GetRun(run_id);
+            if (run == nullptr)
+            {
+                gbash_color->WarningMessage("The run was deleted while its beam flux was edited: flux not saved");
+                return;
+            }
+            run->flux = flux;
+            Commit();
+        });
 }
 
 void CXSuiteManager::PlotRunFlux(int run_id)
 {
     auto *r = fSuite ? fSuite->GetRun(run_id) : nullptr;
     if (r == nullptr) return;
-    TH1 *g = !r->flux.run_file.empty() ? CXFlux::ReadRunObject(r->flux.run_file, CXFlux::kGammaPerKeV) : nullptr;
+    // per second when the run time is known, else over the whole run
+    const char *obj = r->flux.rate > 0 ? CXFlux::kGammaPerKeVs : CXFlux::kGammaPerKeV;
+    TH1 *g = !r->flux.run_file.empty() ? CXFlux::ReadRunObject(r->flux.run_file, obj) : nullptr;
     if (g == nullptr)
     {
         gbash_color->ErrorMessage(Form("Run %s: no %s/%s in its run file; compute the beam flux first", r->name.c_str(),
-                                       CXFlux::kDirectory, CXFlux::kGammaPerKeV));
+                                       CXFlux::kDirectory, obj));
         return;
     }
     CXFlux::DrawGammaPerKeV(g, "Beam flux, run " + r->name, r->beam_energy, r->flux);
@@ -2915,15 +3079,17 @@ void CXSuiteManager::ToggleFluxOverlay(TVirtualPad *pad, TH1 *hist, int run_id)
                                     "in the suite tree");
         return;
     }
-    unique_ptr<TH1> g(!run->flux.run_file.empty() ? CXFlux::ReadRunObject(run->flux.run_file, CXFlux::kGammaPerKeV)
-                                                   : nullptr);
+    const bool per_s = run->flux.rate > 0;
+    unique_ptr<TH1> g(!run->flux.run_file.empty()
+                          ? CXFlux::ReadRunObject(run->flux.run_file, per_s ? CXFlux::kGammaPerKeVs : CXFlux::kGammaPerKeV)
+                          : nullptr);
     if (g == nullptr)
     {
         gbash_color->WarningMessage(Form("Run %s: no beam flux computed", run->name.c_str()));
         return;
     }
     // drawn after the histogram, at a fixed scale in its units (peak = 1.25x its tallest bin in the beam range)
-    auto *overlay = new CXFluxOverlay(g.get(), Form("Beam flux, run %s (#gamma/keV)", run->name.c_str()),
+    auto *overlay = new CXFluxOverlay(g.get(), Form("Beam flux, run %s (#gamma/keV%s)", run->name.c_str(), per_s ? "/s" : ""),
                                       TColor::GetColor("#2b8a3e"));
     overlay->SetBit(kCanDelete);
     overlay->PreparePad(pad);

@@ -28,16 +28,15 @@
 
 using namespace std;
 
-CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCalibration *cal,
-                                                 const vector<double> &run_energies, Bool_t *accepted)
-    : TGTransientFrame(gClient->GetRoot(), main, 760, 600), fResult(cal), fAccepted(accepted), fRunEnergies(run_energies)
+CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, const CXFluxCalibration &cal,
+                                                 const vector<double> &run_energies, Done done)
+    : TGTransientFrame(gClient->GetRoot(), main, 760, 600), fCal(cal), fDone(std::move(done)), fRunEnergies(run_energies)
 {
     SetCleanup(kDeepCleanup);
     SetWindowName("Flux calibration");
-    if (fAccepted) *fAccepted = kFALSE;
-    if (fResult) fCal = *fResult;
+    fLastFit = fCal;
 
-    auto *head = new TGLabel(this, "Number of gammas per beam-monitor count, C(E), for a beam of centroid E. "
+    auto *head = new TGLabel(this, "Counts in the reference detector per beam-monitor count, C(E), for a beam of centroid E. "
                                    "One polynomial per energy segment (e.g. per mirror setting). "
                                    "A point without dC gets 5 % of C.");
     head->SetTextJustify(kTextLeft);
@@ -51,6 +50,14 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
     fMonitor->Resize(120, fMonitor->GetDefaultHeight());
     fMonitor->SetToolTipText("Name of the beam monitor (e.g. MPAD), used in the labels");
     hf->AddFrame(fMonitor, new TGLayoutHints(kLHintsCenterY | kLHintsLeft));
+    l = new TGLabel(hf, "Reference detector:");
+    l->SetTextColor(CXblue);
+    hf->AddFrame(l, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 20, 5, 0, 0));
+    fReference = new TGTextEntry(hf, fCal.reference.c_str());
+    fReference->Resize(120, fReference->GetDefaultHeight());
+    fReference->SetToolTipText("Detector whose counts C gives (e.g. MOLLY); its efficiency and the absorbers\n"
+                               "between the target and it are entered in Flux corrections");
+    hf->AddFrame(fReference, new TGLayoutHints(kLHintsCenterY | kLHintsLeft));
     AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft, 10, 10, 5, 5));
 
     // ---- tables
@@ -70,9 +77,15 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
     gs->SetTextColor(CXblue);
     fSegments = new TGTextEdit(gs, 380, 260);
     gs->AddFrame(fSegments, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY));
-    auto *fit = new TGTextButton(gs, "Fit and plot", kFit);
+    auto *sbf = new TGHorizontalFrame(gs);
+    auto *fit = new TGTextButton(sbf, "Fit and plot", kFit);
     fit->Connect("Clicked()", "CXFluxCalibrationDialog", this, Form("HandleButtons(=%d)", kFit));
-    gs->AddFrame(fit, new TGLayoutHints(kLHintsLeft, 0, 0, 5, 0));
+    sbf->AddFrame(fit, new TGLayoutHints(kLHintsLeft, 0, 5, 0, 0));
+    auto *draw = new TGTextButton(sbf, "Draw current fit", kDraw);
+    draw->SetToolTipText("Plot the last fit (done here, else the one of the suite) without fitting again");
+    draw->Connect("Clicked()", "CXFluxCalibrationDialog", this, Form("HandleButtons(=%d)", kDraw));
+    sbf->AddFrame(draw, new TGLayoutHints(kLHintsLeft, 5, 0, 0, 0));
+    gs->AddFrame(sbf, new TGLayoutHints(kLHintsLeft, 0, 0, 5, 0));
     tables->AddFrame(gs, new TGLayoutHints(kLHintsExpandX | kLHintsExpandY, 5, 0, 0, 0));
     AddFrame(tables, new TGLayoutHints(kLHintsTop | kLHintsExpandX | kLHintsExpandY, 10, 10, 5, 5));
 
@@ -140,10 +153,17 @@ CXFluxCalibrationDialog::CXFluxCalibrationDialog(const TGWindow *main, CXFluxCal
     Resize(GetDefaultWidth(), GetDefaultHeight());
     CenterOnParent();
     MapWindow();
-    gClient->WaitFor(this);
 }
 
 CXFluxCalibrationDialog::~CXFluxCalibrationDialog() = default; // kDeepCleanup
+
+void CXFluxCalibrationDialog::Finish(Bool_t accepted)
+{
+    Done done = std::move(fDone);
+    fDone     = nullptr;
+    if (done) done(accepted, fCal);
+    DeleteWindow();
+}
 
 void CXFluxCalibrationDialog::FillTables()
 {
@@ -166,6 +186,8 @@ Bool_t CXFluxCalibrationDialog::ReadTables()
     CXFluxCalibration c = fCal;
     c.monitor           = fMonitor->GetText();
     if (c.monitor.empty()) c.monitor = "monitor";
+    c.reference = fReference->GetText();
+    if (c.reference.empty()) c.reference = "reference";
     c.points.clear();
     c.segments.clear();
     c.fit.method  = fMethod->GetSelected() == 1 ? "bayesian" : "least_squares";
@@ -302,6 +324,14 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
         return;
     }
     case kMethod: UpdateMethod(); return;
+    case kDraw:
+        if (none_of(fLastFit.segments.begin(), fLastFit.segments.end(), [](const CXFluxCalSegment &sg) { return sg.fitted; }))
+        {
+            gbash_color->WarningMessage("No fit yet: Fit and plot");
+            return;
+        }
+        CXFlux::DrawCalibration(fLastFit, fRunEnergies);
+        return;
     case kMCMC:
     {
         // one window, one row per segment (like the peaks of a peak fit)
@@ -321,9 +351,10 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
         // OK keeps the last fit when nothing changed since (a new MCMC chain would differ slightly from the plot)
         if (id == kOK && !fFittedState.empty() && State() == fFittedState)
         {
-            string monitor = fCal.monitor;
+            string monitor = fCal.monitor, reference = fCal.reference;
             fCal           = last;
             fCal.monitor   = monitor;
+            fCal.reference = reference;
         } else
             DoFit();
         if (id == kFit)
@@ -331,12 +362,10 @@ void CXFluxCalibrationDialog::HandleButtons(Int_t id)
             CXFlux::DrawCalibration(fCal, fRunEnergies);
             return;
         }
-        if (fResult) *fResult = fCal;
-        if (fAccepted) *fAccepted = kTRUE;
-        DeleteWindow();
+        Finish(kTRUE);
         return;
     }
-    case kCancel: DeleteWindow(); return;
+    case kCancel: Finish(kFALSE); return;
     default: return;
     }
 }
@@ -357,6 +386,7 @@ void CXFluxCalibrationDialog::DoFit()
     fSamplers.clear();
     gSystem->ProcessEvents();
     fCal.Fit(messages, &fSamplers);
+    fLastFit = fCal;
     fFittedState = State();
     ShowFit(messages);
     bool bayes = any_of(fSamplers.begin(), fSamplers.end(), [](const shared_ptr<CXBayesianFitter> &p) { return p != nullptr; });

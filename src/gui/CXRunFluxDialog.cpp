@@ -103,14 +103,12 @@ vector<string> CXRunFluxDialog::ListHistograms(const string &file, bool one_d, b
 }
 
 CXRunFluxDialog::CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const CXFluxCalibration &cal,
-                                 double fwhm_tolerance, CXRunFlux *flux, Bool_t *accepted)
+                                 double fwhm_tolerance, const CXRunFlux &flux, Done done)
     : TGTransientFrame(gClient->GetRoot(), main, 760, 600), fRun(run), fCal(cal), fFWHMTolerance(fwhm_tolerance),
-      fResult(flux), fAccepted(accepted)
+      fFlux(flux), fDone(std::move(done))
 {
     SetCleanup(kDeepCleanup);
     SetWindowName(Form("Beam flux of the run %s", run.name.c_str()));
-    if (fAccepted) *fAccepted = kFALSE;
-    if (fResult) fFlux = *fResult;
     const string monitor = fCal.monitor;
 
     TString head = Form("Run %s: beam energy %.1f keV", run.name.c_str(), run.beam_energy);
@@ -150,10 +148,27 @@ CXRunFluxDialog::CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const
     AddFrame(g, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 10, 10, 5, 5));
 
     // ---- run time
-    g = new TGGroupFrame(this, "Run time", kVerticalFrame);
+    // (read from run_info of the run file when not known yet)
+    if (fFlux.run_time <= 0. && !files.empty())
+    {
+        string note, error;
+        double t = 0.;
+        if (CXFlux::ReadRunTime(files[isel], t, note, error) && t > 0.)
+        {
+            fFlux.run_time  = t;
+            fFlux.time_mode = "run_info";
+            fFlux.time_file = files[isel];
+            if (!note.empty()) gbash_color->WarningMessage(note.c_str());
+        }
+    }
+    g = new TGGroupFrame(this, "Run time t and live fraction f_L (flux = gammas at the target / (t x f_L))", kVerticalFrame);
     g->SetTextColor(CXblue);
-    fTimeSource = AddRow(g, "Seconds", fTime, Num(fFlux.run_time).c_str(), "Total (unpaused) run time in s");
+    fTimeSource = AddRow(g, "Seconds", fTime, Num(fFlux.run_time).c_str(),
+                         "Total (unpaused) run time in s; read from run_info of the run file when it has one");
     AddButton(g, this, "From run_info", kTimeRunInfo, "Read run_info/run_time of the run file (written by CALib)");
+    AddRow(g, "Live fraction", fLive, Form("%.10g", fFlux.live_fraction),
+           "Live fraction f_L of the acquisition (0 < f_L <= 1, default 1)");
+    AddRow(g, "Error  ", fLiveErr, Num(fFlux.live_fraction_err).c_str(), "Error on the live fraction (empty: 0)");
     AddFrame(g, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 10, 10, 5, 5));
 
     // ---- beam shape
@@ -177,8 +192,9 @@ CXRunFluxDialog::CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const
     g->AddFrame(fResults, new TGLayoutHints(kLHintsExpandX));
     auto *rb = new TGHorizontalFrame(g);
     AddButton(rb, this, "Compute", kCompute,
-              "N = C(E_beam) x counts; the beam shape scaled to N, per keV, is written as flux/gamma_per_keV");
-    AddButton(rb, this, "Plot gammas/keV", kPlot, nullptr);
+              "Gammas at the target = C(E_beam) x counts / efficiency / transmission (over the beam shape) / f_L,\n"
+              "written per keV as flux/gamma_per_keV, and per keV and second as flux/gamma_per_keV_s");
+    AddButton(rb, this, "Plot flux", kPlot, "Gammas per keV and second at the target (per keV over the run without a run time)");
     g->AddFrame(rb, new TGLayoutHints(kLHintsTop | kLHintsLeft));
     AddFrame(g, new TGLayoutHints(kLHintsTop | kLHintsExpandX, 10, 10, 5, 5));
 
@@ -201,10 +217,29 @@ CXRunFluxDialog::CXRunFluxDialog(const TGWindow *main, const RunInfo &run, const
     Resize(GetDefaultWidth(), GetDefaultHeight());
     CenterOnParent();
     MapWindow();
-    gClient->WaitFor(this);
 }
 
 CXRunFluxDialog::~CXRunFluxDialog() = default; // kDeepCleanup
+
+void CXRunFluxDialog::Finish(Bool_t accepted)
+{
+    Done done = std::move(fDone);
+    fDone     = nullptr;
+    if (done) done(accepted, fFlux);
+    DeleteWindow();
+}
+
+void CXRunFluxDialog::SetCalibration(const CXFluxCalibration &cal)
+{
+    fCal = cal;
+    if (fFlux.computed)
+    {
+        fFlux.computed = false;
+        gbash_color->WarningMessage(
+            Form("Run %s: the flux calibration changed: Compute its flux again", fRun.name.c_str()));
+    }
+    ShowResults();
+}
 
 string CXRunFluxDialog::RunFile()
 {
@@ -214,12 +249,24 @@ string CXRunFluxDialog::RunFile()
 
 Bool_t CXRunFluxDialog::ReadEntries()
 {
-    double c = 0., ce = 0., t = 0.;
-    if (!ParseNumber(fCounts->GetText(), c) || !ParseNumber(fCountsErr->GetText(), ce) || !ParseNumber(fTime->GetText(), t))
+    double c = 0., ce = 0., t = 0., fl = 0., fle = 0.;
+    if (!ParseNumber(fCounts->GetText(), c) || !ParseNumber(fCountsErr->GetText(), ce) || !ParseNumber(fTime->GetText(), t) ||
+        !ParseNumber(fLive->GetText(), fl) || !ParseNumber(fLiveErr->GetText(), fle))
     {
-        gbash_color->ErrorMessage("Invalid number in the monitor counts, their error or the run time");
+        gbash_color->ErrorMessage("Invalid number in the monitor counts, their error, the run time or the live fraction");
         return kFALSE;
     }
+    if (TString(fLive->GetText()).Strip(TString::kBoth).IsNull()) fl = 1.;
+    if (!(fl > 0. && fl <= 1.))
+    {
+        gbash_color->ErrorMessage(Form("The live fraction must be in ]0, 1] (%g)", fl));
+        return kFALSE;
+    }
+    // a changed input makes the computed flux out of date
+    if (c != fFlux.monitor_counts || t != fFlux.run_time || fl != fFlux.live_fraction || fabs(fle) != fFlux.live_fraction_err)
+        fFlux.computed = false;
+    fFlux.live_fraction     = fl;
+    fFlux.live_fraction_err = fabs(fle);
     // a number typed by hand replaces the histogram / run_info source
     if (c != fFlux.monitor_counts) fFlux.monitor_mode = "manual";
     if (t != fFlux.run_time) fFlux.time_mode = "manual";
@@ -258,7 +305,7 @@ void CXRunFluxDialog::UpdateLabels()
 
 void CXRunFluxDialog::ShowResults()
 {
-    string text = CXFlux::Summary(fFlux, fCal.monitor);
+    string text = CXFlux::Summary(fFlux, fCal.monitor, fCal.reference);
     if (fPendingShape)
     {
         double c = 0., w = 0.;
@@ -358,6 +405,7 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
             return;
         }
         if (!note.empty()) gbash_color->WarningMessage(note.c_str());
+        if (t != fFlux.run_time) fFlux.computed = false;
         fFlux.time_mode = "run_info";
         fFlux.time_file = file;
         fFlux.run_time  = t;
@@ -435,9 +483,10 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
         else
         {
             fFlux.computed_at = CXAnalysisSuite::Now();
-            gbash_color->InfoMessage(Form("Beam flux of %s: %.4g +- %.2g gammas, written to %s:%s/%s", fRun.name.c_str(),
-                                          fFlux.n_gamma, fFlux.n_gamma_err, fFlux.run_file.c_str(), CXFlux::kDirectory,
-                                          CXFlux::kGammaPerKeV));
+            gbash_color->InfoMessage(Form("Beam flux of %s: %.4g +- %.2g gammas at the target%s, written to %s:%s/", fRun.name.c_str(),
+                                          fFlux.n_gamma, fFlux.n_gamma_err,
+                                          fFlux.rate > 0 ? Form(" (%.4g +- %.2g /s)", fFlux.rate, fFlux.rate_err) : "",
+                                          fFlux.run_file.c_str(), CXFlux::kDirectory));
             istringstream w(fFlux.warnings);
             string line;
             while (getline(w, line))
@@ -454,10 +503,11 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
             gbash_color->WarningMessage("Compute the beam flux first");
             return;
         }
-        TH1 *g = CXFlux::ReadRunObject(fFlux.run_file, CXFlux::kGammaPerKeV);
+        const char *obj = fFlux.rate > 0 ? CXFlux::kGammaPerKeVs : CXFlux::kGammaPerKeV;
+        TH1 *g          = CXFlux::ReadRunObject(fFlux.run_file, obj);
         if (g == nullptr)
         {
-            gbash_color->ErrorMessage(Form("No flux/%s in %s", CXFlux::kGammaPerKeV, fFlux.run_file.c_str()));
+            gbash_color->ErrorMessage(Form("No flux/%s in %s", obj, fFlux.run_file.c_str()));
             return;
         }
         CXFlux::DrawGammaPerKeV(g, Form("Beam flux of %s", fRun.name.c_str()), fRun.beam_energy, fFlux);
@@ -467,12 +517,10 @@ void CXRunFluxDialog::HandleButtons(Int_t id)
     {
         if (!ReadEntries() || !WritePendingShape()) return;
         if (fFlux.run_file.empty() || !fFlux.HasShape()) fFlux.run_file = RunFile();
-        if (fResult) *fResult = fFlux;
-        if (fAccepted) *fAccepted = kTRUE;
-        DeleteWindow();
+        Finish(kTRUE);
         return;
     }
-    case kCancel: DeleteWindow(); return;
+    case kCancel: Finish(kFALSE); return;
     default: return;
     }
 }

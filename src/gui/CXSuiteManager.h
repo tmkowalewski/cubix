@@ -13,6 +13,7 @@
 #include "TGFrame.h"
 
 #include <deque>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,6 +21,9 @@
 #include "CXAnalysisSuite.h"
 
 class CXMainWindow;
+class CXFluxCalibrationDialog;
+class CXFluxCorrectionsDialog;
+class CXRunFluxDialog;
 class CXFit;
 class TGLabel;
 class TGListTree;
@@ -54,7 +58,10 @@ class CXSuiteManager : public TGVerticalFrame
         kKnownLinesFolder,
         kKnownLineItem,
         kTargetsFolder,
-        kTargetItem
+        kTargetItem,
+        kFluxFolder,
+        kFluxCalibrationItem,
+        kFluxCorrectionsItem
     };
 
     //! A possible target of a fitted peak: transition or known line, with the peak type that matches best
@@ -112,6 +119,10 @@ class CXSuiteManager : public TGVerticalFrame
 
     std::deque<TreeRef> fRefs; //! user data of the tree items (deque: stable addresses)
     TreeRef fMenuTarget;       //! item of the last context menu
+    // ---- flux dialogs: not modal (their plots stay usable), one of each kind (one per run for the run flux)
+    CXFluxCalibrationDialog *fFluxCalDialog = nullptr;  //!
+    CXFluxCorrectionsDialog *fFluxCorrDialog = nullptr; //!
+    std::map<int, CXRunFluxDialog *> fRunFluxDialogs;   //! by run id
     TreeRef fSelected;         //! last selected item
     TH2 *fCoverageHist = nullptr;
 
@@ -187,7 +198,13 @@ class CXSuiteManager : public TGVerticalFrame
     // ---- dialogs (return false when cancelled)
     Bool_t EditRun(int run_id);
     void EditFluxCalibration();
+    //! Efficiency of the reference detector and absorbers between the target and it
+    void EditFluxCorrections();
     void EditRunFlux(int run_id);
+    //! Closes the flux dialogs without applying them (suite closed or replaced)
+    void CloseFluxDialogs();
+    //! The suite's flux calibration changed: to the open run-flux dialogs
+    void UpdateRunFluxDialogs();
     void PlotRunFlux(int run_id);
     Bool_t EditDetector(const std::string &name, Bool_t is_new);
     Bool_t EditLevel(int level_id);

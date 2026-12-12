@@ -31,6 +31,7 @@
 #include "TH2.h"
 #include "TMatrixD.h"
 #include "TParameter.h"
+#include "TRandom3.h"
 #include "TSystem.h"
 
 #include "CXBayesianFitter.h"
@@ -40,6 +41,309 @@ using namespace std;
 const char *CXFlux::kDirectory   = "flux";
 const char *CXFlux::kBeamShape   = "beam_shape";
 const char *CXFlux::kGammaPerKeV = "gamma_per_keV";
+const char *CXFlux::kGammaPerKeVs = "gamma_per_keV_s";
+
+// ====================================================================== corrections
+
+bool CXFluxAbsorber::Length(double e, double &length, double &err, bool *out_of_range) const
+{
+    if (out_of_range) *out_of_range = false;
+    vector<CXFluxAttenuationLength> t;
+    for (auto &l : lengths)
+        if (l.length > 0. && l.energy >= 0.) t.push_back(l);
+    if (t.empty()) return false;
+    sort(t.begin(), t.end(), [](const CXFluxAttenuationLength &a, const CXFluxAttenuationLength &b) { return a.energy < b.energy; });
+    auto rel = [](const CXFluxAttenuationLength &l) { return l.error / l.length; };
+    if (t.size() == 1 || e <= t.front().energy || e >= t.back().energy)
+    {
+        const auto &l = (t.size() == 1 || e <= t.front().energy) ? t.front() : t.back();
+        if (out_of_range && t.size() > 1 && (e < t.front().energy || e > t.back().energy)) *out_of_range = true;
+        length = l.length;
+        err    = l.error;
+        return true;
+    }
+    size_t i = 1;
+    while (t[i].energy < e) i++;
+    const auto &a = t[i - 1], &b = t[i];
+    // log-log interpolation (attenuation varies as a power of the energy), linear when an energy is 0
+    double f = (a.energy > 0.) ? log(e / a.energy) / log(b.energy / a.energy) : (e - a.energy) / (b.energy - a.energy);
+    length   = (a.energy > 0.) ? exp(log(a.length) + f * (log(b.length) - log(a.length))) : a.length + f * (b.length - a.length);
+    err      = length * (rel(a) + f * (rel(b) - rel(a)));
+    return true;
+}
+
+bool CXFluxCalibration::Efficiency(double e, double &eff, double &err, bool *out_of_range) const
+{
+    if (out_of_range) *out_of_range = false;
+    if (efficiency.empty()) return false;
+    vector<CXFluxEfficiencyPoint> t = efficiency;
+    sort(t.begin(), t.end(), [](const CXFluxEfficiencyPoint &a, const CXFluxEfficiencyPoint &b) { return a.energy < b.energy; });
+    if (t.size() == 1 || e <= t.front().energy || e >= t.back().energy)
+    {
+        const auto &p = (t.size() == 1 || e <= t.front().energy) ? t.front() : t.back();
+        if (out_of_range && t.size() > 1 && (e < t.front().energy || e > t.back().energy)) *out_of_range = true;
+        eff = p.value;
+        err = p.error;
+        return true;
+    }
+    size_t i = 1;
+    while (t[i].energy < e) i++;
+    const auto &a = t[i - 1], &b = t[i];
+    double f      = (e - a.energy) / (b.energy - a.energy);
+    eff           = a.value + f * (b.value - a.value);
+    err           = a.error + f * (b.error - a.error);
+    return true;
+}
+
+double CXFluxCalibration::Transmission(double e, double *rel_err, string *warning) const
+{
+    double mu = 0., var = 0.; // sum x / lambda and its variance
+    for (auto &a : absorbers)
+    {
+        double l = 0., le = 0.;
+        bool out = false;
+        if (!a.Length(e, l, le, &out))
+        {
+            if (warning) *warning += Form("%s has no attenuation length: ignored\n", a.name.c_str());
+            continue;
+        }
+        if (out && warning)
+            *warning += Form("%s: %.1f keV is outside its attenuation-length table, the nearest value is used\n",
+                             a.name.c_str(), e);
+        double r = a.thickness / l;
+        mu += r;
+        double rx = a.thickness > 0. ? a.thickness_err / a.thickness : 0., rl = le / l;
+        var += r * r * (rx * rx + rl * rl);
+    }
+    if (rel_err) *rel_err = sqrt(var); // d(ln T) = d(mu)
+    return exp(-mu);
+}
+
+CXPosterior CXPosterior::Of(vector<double> &v, double cl)
+{
+    CXPosterior p;
+    p.cl      = cl;
+    p.samples = (int)v.size();
+    if (v.empty()) return p;
+    double s = 0., s2 = 0.;
+    for (double x : v) s += x;
+    p.mean = s / v.size();
+    for (double x : v) s2 += (x - p.mean) * (x - p.mean);
+    p.sd = v.size() > 1 ? sqrt(s2 / (v.size() - 1)) : 0.;
+    auto q = [&](double f) {
+        size_t k = min(v.size() - 1, (size_t)(f * (v.size() - 1) + 0.5));
+        nth_element(v.begin(), v.begin() + k, v.end());
+        return v[k];
+    };
+    p.median = q(0.5);
+    p.lo     = q(0.5 * (1. - cl));
+    p.hi     = q(0.5 * (1. + cl));
+    return p;
+}
+
+namespace
+{
+//! Draw of a positive quantity: Gaussian likelihood x +- s times a flat prior on x > 0 (exact when s = 0)
+double PositiveDraw(TRandom3 &rng, double x, double s)
+{
+    if (!(s > 0.)) return x;
+    for (int i = 0; i < 100000; i++)
+    {
+        double v = rng.Gaus(x, s);
+        if (v > 0.) return v;
+    }
+    return fabs(rng.Gaus(0., s)); // x far below 0 (not reached with valid inputs)
+}
+
+//! Draw of a fraction: Gaussian likelihood x +- s times a flat prior on 0 < x <= 1 (exact when s = 0)
+double FractionDraw(TRandom3 &rng, double x, double s)
+{
+    if (!(s > 0.)) return x;
+    for (int i = 0; i < 100000; i++)
+    {
+        double v = rng.Gaus(x, s);
+        if (v > 0. && v <= 1.) return v;
+    }
+    return min(1., max(x, 1e-12));
+}
+
+//! Interpolation of a table at fixed energies: the two entries around each energy and the fraction between them
+//! (only the table values are drawn). Outside the table: the nearest entry
+struct Interp
+{
+    size_t a = 0, b = 0;
+    double f    = 0.;
+    bool loglog = false;
+};
+template <class P> vector<Interp> MakeInterp(const vector<P> &t, const vector<double> &energies, bool loglog)
+{
+    vector<Interp> out;
+    for (double e : energies)
+    {
+        Interp I;
+        if (t.size() == 1 || e <= t.front().energy)
+            I.a = I.b = 0;
+        else if (e >= t.back().energy)
+            I.a = I.b = t.size() - 1;
+        else
+        {
+            size_t i = 1;
+            while (t[i].energy < e) i++;
+            I.a      = i - 1;
+            I.b      = i;
+            I.loglog = loglog && t[I.a].energy > 0.;
+            I.f      = I.loglog ? log(e / t[I.a].energy) / log(t[I.b].energy / t[I.a].energy)
+                                : (e - t[I.a].energy) / (t[I.b].energy - t[I.a].energy);
+        }
+        out.push_back(I);
+    }
+    return out;
+}
+
+//! Posterior draws of the transmission at fixed energies (see CXSuiteFlux.h): thicknesses independent, the
+//! attenuation-length table of an absorber shifted as a whole (systematic errors), log-log interpolation
+class TransmissionModel
+{
+    struct Abs
+    {
+        double x = 0., xe = 0.;
+        vector<CXFluxAttenuationLength> t;
+        vector<Interp> at;
+    };
+    vector<Abs> fAbs;
+    size_t fN = 0;
+    vector<double> fMu, fLam, fLog;
+
+  public:
+    TransmissionModel(const CXFluxCalibration &cal, const vector<double> &energies) : fN(energies.size())
+    {
+        for (auto &a : cal.absorbers)
+        {
+            Abs A;
+            A.x  = a.thickness;
+            A.xe = a.thickness_err;
+            for (auto &l : a.lengths)
+                if (l.length > 0. && l.energy >= 0.) A.t.push_back(l);
+            if (A.t.empty()) continue; // no attenuation length: ignored (as Transmission)
+            sort(A.t.begin(), A.t.end(),
+                 [](const CXFluxAttenuationLength &p, const CXFluxAttenuationLength &q) { return p.energy < q.energy; });
+            A.at = MakeInterp(A.t, energies, true);
+            fAbs.push_back(std::move(A));
+        }
+        fMu.resize(fN);
+    }
+    bool Empty() const { return fAbs.empty(); }
+    void Draw(TRandom3 &rng, vector<double> &T)
+    {
+        T.resize(fN);
+        fill(fMu.begin(), fMu.end(), 0.);
+        for (auto &A : fAbs)
+        {
+            double x = PositiveDraw(rng, A.x, A.xe);
+            // one standard-normal shift z for the whole table, truncated so that every length stays positive
+            double z = 0.;
+            for (int tries = 0; tries < 100000; tries++)
+            {
+                z       = rng.Gaus(0., 1.);
+                bool ok = true;
+                for (auto &l : A.t)
+                    if (!(l.length + z * l.error > 0.)) ok = false;
+                if (ok) break;
+            }
+            fLam.resize(A.t.size());
+            fLog.resize(A.t.size());
+            for (size_t j = 0; j < A.t.size(); j++)
+            {
+                fLam[j] = max(A.t[j].length + z * A.t[j].error, 1e-300);
+                fLog[j] = log(fLam[j]);
+            }
+            for (size_t i = 0; i < fN; i++)
+            {
+                const auto &I = A.at[i];
+                double l      = I.a == I.b ? fLam[I.a]
+                                : I.loglog ? exp(fLog[I.a] + I.f * (fLog[I.b] - fLog[I.a]))
+                                           : fLam[I.a] + I.f * (fLam[I.b] - fLam[I.a]);
+                fMu[i] += x / l;
+            }
+        }
+        for (size_t i = 0; i < fN; i++) T[i] = exp(-fMu[i]);
+    }
+};
+
+//! Posterior draws of the efficiency of the reference detector at fixed energies: each point of the table drawn
+//! independently (Gaussian likelihood, flat prior on ]0, 1]), then the linear interpolation of the drawn points.
+//! Without a table: 1
+class EfficiencyModel
+{
+    vector<CXFluxEfficiencyPoint> fT;
+    vector<Interp> fAt;
+    size_t fN = 0;
+    vector<double> fV;
+
+  public:
+    EfficiencyModel(const CXFluxCalibration &cal, const vector<double> &energies) : fN(energies.size())
+    {
+        fT = cal.efficiency;
+        sort(fT.begin(), fT.end(), [](const CXFluxEfficiencyPoint &p, const CXFluxEfficiencyPoint &q) { return p.energy < q.energy; });
+        if (!fT.empty()) fAt = MakeInterp(fT, energies, false);
+    }
+    bool Empty() const { return fT.empty(); }
+    void Draw(TRandom3 &rng, vector<double> &eff)
+    {
+        eff.assign(fN, 1.);
+        if (fT.empty()) return;
+        fV.resize(fT.size());
+        for (size_t j = 0; j < fT.size(); j++) fV[j] = FractionDraw(rng, fT[j].value, fT[j].error);
+        for (size_t i = 0; i < fN; i++)
+        {
+            const auto &I = fAt[i];
+            eff[i]        = I.a == I.b ? fV[I.a] : fV[I.a] + I.f * (fV[I.b] - fV[I.a]);
+        }
+    }
+};
+} // namespace
+
+void CXFluxCalibration::SampleTransmission(const vector<double> &energies, int n,
+                                           const function<void(const vector<double> &)> &per_draw, unsigned seed) const
+{
+    TransmissionModel model(*this, energies);
+    TRandom3 rng(seed);
+    vector<double> T;
+    for (int k = 0; k < n; k++)
+    {
+        model.Draw(rng, T);
+        per_draw(T);
+    }
+}
+
+CXPosterior CXFluxCalibration::TransmissionPosterior(double e, int n, double cl) const
+{
+    vector<double> draws;
+    draws.reserve(n);
+    SampleTransmission({e}, n, [&](const vector<double> &T) { draws.push_back(T[0]); });
+    return CXPosterior::Of(draws, cl);
+}
+
+void CXFluxCalibration::SampleEfficiency(const vector<double> &energies, int n,
+                                         const function<void(const vector<double> &)> &per_draw, unsigned seed) const
+{
+    EfficiencyModel model(*this, energies);
+    TRandom3 rng(seed);
+    vector<double> eff;
+    for (int k = 0; k < n; k++)
+    {
+        model.Draw(rng, eff);
+        per_draw(eff);
+    }
+}
+
+CXPosterior CXFluxCalibration::EfficiencyPosterior(double e, int n, double cl) const
+{
+    vector<double> draws;
+    draws.reserve(n);
+    SampleEfficiency({e}, n, [&](const vector<double> &v) { draws.push_back(v[0]); });
+    return CXPosterior::Of(draws, cl);
+}
 
 // ====================================================================== calibration
 
@@ -288,7 +592,10 @@ bool CXFluxCalibration::Eval(double e, double &c, double &err, string *warning) 
     return true;
 }
 
-bool CXFluxCalibration::ReadPoints(const string &file, double unit, vector<CXFluxCalPoint> &out, string &error)
+namespace
+{
+//! Lines of a text or CSV file, without comments (#), blank lines, quotes and CR; separators (, ; tab) as spaces
+bool ReadTableLines(const string &file, vector<string> &lines, string &error)
 {
     ifstream in(file);
     if (!in)
@@ -296,14 +603,139 @@ bool CXFluxCalibration::ReadPoints(const string &file, double unit, vector<CXFlu
         error = "cannot read " + file;
         return false;
     }
-    out.clear();
+    lines.clear();
     string line;
     while (getline(in, line))
     {
-        for (auto &ch : line)
-            if (ch == ',' || ch == ';' || ch == '\t') ch = ' ';
-        size_t first = line.find_first_not_of(' ');
-        if (first == string::npos || line[first] == '#') continue;
+        string out;
+        for (char ch : line)
+        {
+            if (ch == '"' || ch == '\'' || ch == '\r') continue;
+            out += (ch == ',' || ch == ';' || ch == '\t') ? ' ' : ch;
+        }
+        size_t first = out.find_first_not_of(' ');
+        if (first == string::npos || out[first] == '#') continue;
+        lines.push_back(out);
+    }
+    return true;
+}
+
+vector<string> Tokens(const string &line)
+{
+    vector<string> tok;
+    istringstream ls(line);
+    for (string t; ls >> t;) tok.push_back(t);
+    return tok;
+}
+
+//! Number from a whole token (false for a word, e.g. a header)
+bool ToNumber(const string &tok, double &v)
+{
+    TString t(tok.c_str());
+    if (!t.IsFloat()) return false;
+    v = t.Atof();
+    return true;
+}
+} // namespace
+
+bool CXFluxCalibration::ReadAbsorbers(const string &file, double unit, vector<CXFluxAbsorber> &out, string &error, int *skipped)
+{
+    vector<string> lines;
+    if (!ReadTableLines(file, lines, error)) return false;
+    out.clear();
+    if (skipped) *skipped = 0;
+    for (auto &line : lines)
+    {
+        auto tok = Tokens(line);
+        CXFluxAbsorber a;
+        double err = 0.;
+        if (tok.size() < 2 || ToNumber(tok[0], err) || !ToNumber(tok[1], a.thickness) || a.thickness < 0.)
+        {
+            if (skipped) (*skipped)++; // header or unreadable
+            continue;
+        }
+        a.name = tok[0];
+        err    = 0.;
+        if (tok.size() > 2 && ToNumber(tok[2], err)) a.thickness_err = fabs(err) * unit;
+        a.thickness *= unit;
+        auto it = find_if(out.begin(), out.end(), [&](const CXFluxAbsorber &b) { return b.name == a.name; });
+        if (it != out.end())
+            *it = a; // the last line of a name wins
+        else
+            out.push_back(a);
+    }
+    if (out.empty())
+    {
+        error = "no absorber (name, thickness [, error]) found in " + file;
+        return false;
+    }
+    return true;
+}
+
+bool CXFluxCalibration::ReadAttenuationLengths(const string &file, double eunit, double lunit, const string &name,
+                                               map<string, vector<CXFluxAttenuationLength>> &out, string &error,
+                                               int *skipped)
+{
+    vector<string> lines;
+    if (!ReadTableLines(file, lines, error)) return false;
+    out.clear();
+    if (skipped) *skipped = 0;
+    int nameless = 0;
+    for (auto &line : lines)
+    {
+        auto tok = Tokens(line);
+        // with a name column, the first token is not a number
+        double v      = 0.;
+        size_t k      = (!tok.empty() && !ToNumber(tok[0], v)) ? 1 : 0;
+        string absorb = k ? tok[0] : name;
+        CXFluxAttenuationLength x;
+        if (tok.size() < k + 2 || !ToNumber(tok[k], x.energy) || !ToNumber(tok[k + 1], x.length) || x.energy <= 0. ||
+            x.length <= 0.)
+        {
+            if (skipped) (*skipped)++; // header or unreadable
+            continue;
+        }
+        if (absorb.empty())
+        {
+            nameless++;
+            continue;
+        }
+        double err = 0.;
+        if (tok.size() > k + 2 && ToNumber(tok[k + 2], err)) x.error = fabs(err) * lunit;
+        x.energy *= eunit;
+        x.length *= lunit;
+        out[absorb].push_back(x);
+    }
+    if (nameless)
+    {
+        error = file + " has no name column: give the name of the absorber";
+        return false;
+    }
+    if (out.empty())
+    {
+        error = "no attenuation length ([name,] E, lambda [, error]) found in " + file;
+        return false;
+    }
+    for (auto &[n, v] : out)
+    {
+        sort(v.begin(), v.end(), [](const CXFluxAttenuationLength &a, const CXFluxAttenuationLength &b) { return a.energy < b.energy; });
+        for (size_t i = 1; i < v.size(); i++)
+            if (v[i].energy == v[i - 1].energy)
+            {
+                error = Form("%s: two attenuation lengths of %s at %g keV", file.c_str(), n.c_str(), v[i].energy);
+                return false;
+            }
+    }
+    return true;
+}
+
+bool CXFluxCalibration::ReadPoints(const string &file, double unit, vector<CXFluxCalPoint> &out, string &error)
+{
+    vector<string> lines;
+    if (!ReadTableLines(file, lines, error)) return false;
+    out.clear();
+    for (auto &line : lines)
+    {
         istringstream ls(line);
         CXFluxCalPoint p;
         if (!(ls >> p.energy >> p.value)) continue; // header or text
@@ -595,6 +1027,11 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
         error = "the run has no beam energy";
         return false;
     }
+    if (!(flux.live_fraction > 0. && flux.live_fraction <= 1.))
+    {
+        error = "the live fraction must be in ]0, 1]";
+        return false;
+    }
     string warning;
     if (!cal.Eval(beam_energy, flux.conversion, flux.conversion_err, &warning))
     {
@@ -629,10 +1066,125 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
             flux.warnings += Form("no beam shape and no run FWHM: Gaussian of the suite's default FWHM %.1f keV\n", fwhm);
     }
 
-    flux.n_gamma   = flux.conversion * flux.monitor_counts;
-    double rel_c   = flux.conversion != 0. ? flux.conversion_err / flux.conversion : 0.;
-    double rel_m   = flux.monitor_err > 0. ? flux.monitor_err / flux.monitor_counts : 0.;
-    flux.n_gamma_err = fabs(flux.n_gamma) * sqrt(rel_c * rel_c + rel_m * rel_m);
+    // ---- the beam shape, and the warnings of the tables at its energies
+    const int nb = shape->GetNbinsX();
+    vector<double> s(nb + 2, 0.);
+    vector<int> bins; // bins with beam
+    vector<double> energies;
+    double S = 0.;
+    bool eff_out = false;
+    string tr_warning;
+    for (int b = 1; b <= nb; b++)
+    {
+        s[b] = max(0., shape->GetBinContent(b));
+        S += s[b];
+        if (s[b] <= 0.) continue;
+        double e = shape->GetXaxis()->GetBinCenter(b);
+        bins.push_back(b);
+        energies.push_back(e);
+        double v = 0., ve = 0.;
+        bool out = false;
+        if (cal.Efficiency(e, v, ve, &out)) eff_out |= out;
+        string w;
+        cal.Transmission(e, nullptr, &w);
+        if (tr_warning.empty()) tr_warning = w;
+    }
+    if (!(S > 0.))
+    {
+        error = "the beam shape has a null integral";
+        return false;
+    }
+    if (cal.efficiency.empty())
+        flux.warnings += "no " + cal.reference + " efficiency given: 1 assumed (Flux corrections...)\n";
+    else if (eff_out)
+        flux.warnings += "the beam is partly outside the " + cal.reference + " efficiency table: nearest values used\n";
+    flux.warnings += tr_warning;
+
+    // ---- posterior sampling of every input (see the top of CXSuiteFlux.h). Per draw:
+    //   n_reference = C M,  k = n_reference / sum s eps,  phi(E) = k s / T  (gammas at the target, live time),
+    //   N = sum phi / f_L, rate = N / t (t exact)
+    const double c0 = flux.conversion, sc = flux.conversion_err;
+    const double m0 = flux.monitor_counts, sm = flux.monitor_err > 0. ? flux.monitor_err : sqrt(flux.monitor_counts);
+    const double fl0 = flux.live_fraction, sfl = flux.live_fraction_err;
+    TransmissionModel tmodel(cal, energies);
+    EfficiencyModel emodel(cal, energies);
+    TRandom3 rng(4357);
+    const int n = kFluxSamples;
+    const size_t nbin = bins.size();
+    vector<double> T(nbin, 1.), eff(nbin, 1.), sum_g(nbin, 0.), sum_g2(nbin, 0.);
+    vector<double> d_c, d_m, d_ref, d_eff, d_teff, d_tinv, d_n;
+    for (auto *v : {&d_c, &d_m, &d_ref, &d_eff, &d_teff, &d_tinv, &d_n}) v->reserve(n);
+    int null_eff = 0; // draws whose efficiency is 0 over the beam (skipped)
+    for (int k = 0; k < n; k++)
+    {
+        double c  = PositiveDraw(rng, c0, sc);
+        double m  = PositiveDraw(rng, m0, sm);
+        double fl = FractionDraw(rng, fl0, sfl);
+        emodel.Draw(rng, eff);
+        if (!tmodel.Empty()) tmodel.Draw(rng, T);
+        double se = 0., si = 0.;
+        for (size_t i = 0; i < nbin; i++)
+        {
+            se += s[bins[i]] * eff[i];
+            si += s[bins[i]] / T[i];
+        }
+        if (!(se > 0.))
+        {
+            null_eff++;
+            continue;
+        }
+        double nref = c * m, kk = nref / se;
+        for (size_t i = 0; i < nbin; i++)
+        {
+            double g = kk * s[bins[i]] / T[i] / fl; // gammas at the target during the run, in this bin
+            sum_g[i] += g;
+            sum_g2[i] += g * g;
+        }
+        d_c.push_back(c);
+        d_m.push_back(m);
+        d_ref.push_back(nref);
+        d_eff.push_back(se / S);
+        d_teff.push_back(S / si);
+        d_tinv.push_back(si / S);
+        d_n.push_back(kk * si / fl);
+    }
+    if (d_n.size() < 0.5 * n)
+    {
+        error = "the efficiency of " + cal.reference + " is 0 over the beam";
+        return false;
+    }
+    const double nd = d_n.size();
+    CXPosterior pc = CXPosterior::Of(d_c), pm = CXPosterior::Of(d_m), pr = CXPosterior::Of(d_ref);
+    CXPosterior pe = CXPosterior::Of(d_eff), pt = CXPosterior::Of(d_teff), pi = CXPosterior::Of(d_tinv);
+    CXPosterior pn = CXPosterior::Of(d_n);
+    flux.samples              = (int)nd;
+    flux.conversion           = pc.mean;
+    flux.conversion_err       = pc.sd;
+    flux.n_reference          = pr.mean;
+    flux.n_reference_err      = pr.sd;
+    flux.efficiency           = pe.mean;
+    flux.efficiency_err       = pe.sd;
+    flux.transmission         = pt.mean;
+    flux.transmission_err     = pt.sd;
+    flux.transmission_lo      = pt.lo;
+    flux.transmission_hi      = pt.hi;
+    flux.inv_transmission     = pi.mean;
+    flux.inv_transmission_err = pi.sd;
+    flux.transmission_samples = tmodel.Empty() ? 0 : (int)nd;
+    flux.n_gamma              = pn.mean;
+    flux.n_gamma_err          = pn.sd;
+    flux.n_gamma_lo           = pn.lo;
+    flux.n_gamma_hi           = pn.hi;
+    flux.rate = flux.rate_err = flux.rate_lo = flux.rate_hi = 0.;
+    if (flux.run_time > 0.)
+    {
+        flux.rate     = flux.n_gamma / flux.run_time;
+        flux.rate_err = flux.n_gamma_err / flux.run_time;
+        flux.rate_lo  = flux.n_gamma_lo / flux.run_time;
+        flux.rate_hi  = flux.n_gamma_hi / flux.run_time;
+    } else
+        flux.warnings += "no run time: the flux (gammas/s) is not computed\n";
+    (void)pm;
 
     if (!flux.shape_assumed && user_fwhm > 0. && flux.shape_fwhm > 0. && fabs(flux.shape_fwhm - user_fwhm) > fwhm_tolerance * user_fwhm)
         flux.warnings += Form("measured beam FWHM %.1f keV differs from the run's %.1f keV by %.1f %% (more than %.0f %%)\n",
@@ -642,13 +1194,38 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
         flux.warnings += Form("beam shape centroid %.1f keV is far from the run's beam energy %.1f keV\n",
                               flux.shape_centroid, beam_energy);
 
-    unique_ptr<TH1D> g(MakeGammaPerKeV(shape.get(), flux.n_gamma, kGammaPerKeV));
-    if (!g)
+    // spectra: gammas at the target per keV during the run, and per second: posterior mean of each bin, its sd as
+    // the bin error (the bins are correlated: their errors do not add in quadrature)
+    vector<double> mean(nb + 2, 0.), sd(nb + 2, 0.);
+    for (size_t i = 0; i < nbin; i++)
     {
-        error = "the beam shape has a null integral";
-        return false;
+        double mu        = sum_g[i] / nd;
+        mean[bins[i]]    = mu;
+        sd[bins[i]]      = sqrt(max(0., sum_g2[i] / nd - mu * mu) * nd / max(1., nd - 1.));
     }
-    if (!WriteRunObjects(flux.run_file, {g.get()}, error)) return false;
+    auto spectrum = [&](const char *name, double scale, const char *ytitle) {
+        auto *g = CopyShape(shape.get(), 1., name);
+        for (int b = 0; b <= nb + 1; b++)
+        {
+            double w = g->GetBinWidth(b > 0 && b <= nb ? b : 1);
+            bool in  = b >= 1 && b <= nb;
+            g->SetBinContent(b, in ? mean[b] * scale / w : 0.);
+            g->SetBinError(b, in ? sd[b] * scale / w : 0.);
+        }
+        g->SetTitle("Beam flux at the target");
+        g->GetXaxis()->SetTitle("Energy (keV)");
+        g->GetYaxis()->SetTitle(ytitle);
+        return unique_ptr<TH1D>(g);
+    };
+    auto total = spectrum(kGammaPerKeV, 1., "Gammas/keV");
+    vector<TH1 *> objects = {total.get()};
+    unique_ptr<TH1D> per_s;
+    if (flux.run_time > 0.)
+    {
+        per_s = spectrum(kGammaPerKeVs, 1. / flux.run_time, "Gammas/(keV s)");
+        objects.push_back(per_s.get());
+    }
+    if (!WriteRunObjects(flux.run_file, objects, error)) return false;
     flux.computed = true;
     return true;
 }
@@ -657,7 +1234,7 @@ TCanvas *CXFlux::DrawCalibration(const CXFluxCalibration &cal, const vector<doub
 {
     if (cal.points.empty() && cal.segments.empty()) return nullptr;
     if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
-    auto *c = new TCanvas(name, Form("Flux calibration (gammas per %s count)", cal.monitor.c_str()), 900, 550);
+    auto *c = new TCanvas(name, Form("Flux calibration (%s counts per %s count)", cal.reference.c_str(), cal.monitor.c_str()), 900, 550);
     c->SetLeftMargin(0.12);
     c->SetRightMargin(0.04);
     c->SetGridy();
@@ -680,8 +1257,8 @@ TCanvas *CXFlux::DrawCalibration(const CXFluxCalibration &cal, const vector<doub
     if (!(ymax > ymin)) ymax = ymin + 1.;
     double dx = 0.04 * (xmax - xmin), dy = 0.12 * (ymax - ymin);
     TH1F *frame = c->DrawFrame(xmin - dx, ymin - dy, xmax + dx, ymax + dy);
-    frame->SetTitle(";Beam energy (keV);Gammas per monitor count");
-    frame->GetYaxis()->SetTitle(Form("Gammas per %s count", cal.monitor.c_str()));
+    frame->SetTitle(";Beam energy (keV);Reference counts per monitor count");
+    frame->GetYaxis()->SetTitle(Form("%s counts per %s count", cal.reference.c_str(), cal.monitor.c_str()));
     frame->GetYaxis()->SetTitleOffset(1.3);
     frame->GetYaxis()->SetMaxDigits(3); // x10^3 instead of 6-digit labels running into the title
 
@@ -803,8 +1380,9 @@ TCanvas *CXFlux::DrawCalibration(const CXFluxCalibration &cal, const vector<doub
     return c;
 }
 
-string CXFlux::Summary(const CXRunFlux &f, const string &monitor)
+string CXFlux::Summary(const CXRunFlux &f, const string &monitor, const string &reference)
 {
+    auto pct = [](double v, double e) { return v != 0. ? 100. * e / fabs(v) : 0.; };
     ostringstream s;
     s << monitor << " counts: ";
     if (f.monitor_counts > 0.)
@@ -816,9 +1394,11 @@ string CXFlux::Summary(const CXRunFlux &f, const string &monitor)
         s << "not set";
     s << "\nRun time: ";
     if (f.run_time > 0.)
-        s << Form("%.0f s (%.2f h)", f.run_time, f.run_time / 3600.) << (f.time_mode == "run_info" ? "  (run_info)" : "");
+        s << Form("%.0f s (%.2f h)", f.run_time, f.run_time / 3600.) << (f.time_mode == "run_info" ? "  (run_info)" : "  (typed in)");
     else
         s << "not set";
+    s << Form("\nLive fraction: %.4g", f.live_fraction);
+    if (f.live_fraction_err > 0.) s << Form(" +- %.2g", f.live_fraction_err);
     s << "\nBeam shape: ";
     if (f.HasShape())
         s << f.shape_hist << " of " << gSystem->BaseName(f.shape_file.c_str()) << ", stored in "
@@ -828,18 +1408,33 @@ string CXFlux::Summary(const CXRunFlux &f, const string &monitor)
     s << "\n";
     if (f.computed)
     {
-        s << Form("Conversion C(E_beam): %.5g +- %.2g gammas per %s count (%.2g %%)\n", f.conversion, f.conversion_err,
-                  monitor.c_str(), f.conversion != 0. ? 100. * f.conversion_err / f.conversion : 0.);
-        s << Form("Total gammas: %.5g +- %.2g (%.2g %%)", f.n_gamma, f.n_gamma_err,
-                  f.n_gamma != 0. ? 100. * f.n_gamma_err / f.n_gamma : 0.);
-        if (f.run_time > 0.) s << Form(", %.4g gammas/s", f.n_gamma / f.run_time);
-        if (f.shape_assumed)
-            s << Form("\nBeam shape: Gaussian, centroid %.1f keV, FWHM %.1f keV (assumed)\n", f.shape_centroid, f.shape_fwhm);
+        s << Form("Posterior (%d draws): mean +- sd (relative), 68.27 %% credible interval\n", f.samples)
+          << Form("C(E_beam): %.5g +- %.2g (%.2g %%) %s counts per %s count\n", f.conversion, f.conversion_err,
+                  pct(f.conversion, f.conversion_err), reference.c_str(), monitor.c_str())
+          << Form("%s counts: %.5g +- %.2g (%.2g %%)\n", reference.c_str(), f.n_reference, f.n_reference_err,
+                  pct(f.n_reference, f.n_reference_err))
+          << Form("%s efficiency (over the beam): %.5g +- %.2g (%.2g %%)\n", reference.c_str(), f.efficiency,
+                  f.efficiency_err, pct(f.efficiency, f.efficiency_err))
+          << (f.transmission_samples > 0
+                  ? Form("Transmission target -> %s (over the beam): %.5g +- %.2g (%.2g %%) [%.5g, %.5g]; "
+                         "correction 1/T = %.5g +- %.2g\n",
+                         reference.c_str(), f.transmission, f.transmission_err, pct(f.transmission, f.transmission_err),
+                         f.transmission_lo, f.transmission_hi, f.inv_transmission, f.inv_transmission_err)
+                  : Form("Transmission target -> %s: 1 (no absorber)\n", reference.c_str()))
+          << Form("Gammas at the target during the run: %.5g +- %.2g (%.2g %%) [%.5g, %.5g]\n", f.n_gamma,
+                  f.n_gamma_err, pct(f.n_gamma, f.n_gamma_err), f.n_gamma_lo, f.n_gamma_hi);
+        if (f.rate > 0.)
+            s << Form("Flux at the target: %.5g +- %.2g gammas/s (%.2g %%) [%.5g, %.5g]\n", f.rate, f.rate_err,
+                      pct(f.rate, f.rate_err), f.rate_lo, f.rate_hi);
         else
-            s << Form("\nBeam shape: centroid %.1f keV, FWHM %.1f keV (measured)\n", f.shape_centroid, f.shape_fwhm);
+            s << "Flux at the target: needs the run time\n";
+        if (f.shape_assumed)
+            s << Form("Beam shape: Gaussian, centroid %.1f keV, FWHM %.1f keV (assumed)\n", f.shape_centroid, f.shape_fwhm);
+        else
+            s << Form("Beam shape: centroid %.1f keV, FWHM %.1f keV (measured)\n", f.shape_centroid, f.shape_fwhm);
         if (!f.computed_at.empty()) s << "Computed " << f.computed_at << "\n";
     } else
-        s << "Gammas per keV: not computed\n";
+        s << "Flux: not computed\n";
     if (!f.warnings.empty())
     {
         istringstream w(f.warnings);
@@ -848,6 +1443,242 @@ string CXFlux::Summary(const CXRunFlux &f, const string &monitor)
             if (!line.empty()) s << "WARNING: " << line << "\n";
     }
     return s.str();
+}
+
+string CXFlux::CorrectionsSummary(const CXFluxCalibration &cal)
+{
+    ostringstream s;
+    s << cal.reference << " efficiency: ";
+    if (cal.efficiency.empty())
+        s << "not given (1 is assumed)\n";
+    else
+    {
+        s << cal.efficiency.size() << " point(s), linear interpolation\n";
+        for (auto &p : cal.efficiency) s << Form("  %8.1f keV  %.5g +- %.2g\n", p.energy, p.value, p.error);
+    }
+    s << "Absorbers between the target and " << cal.reference << ": ";
+    if (cal.absorbers.empty())
+        s << "none (transmission 1)\n";
+    else
+    {
+        s << "\n";
+        for (auto &a : cal.absorbers)
+        {
+            s << Form("  %s: %.4g +- %.2g cm, attenuation length", a.name.c_str(), a.thickness, a.thickness_err);
+            if (a.lengths.size() == 1) s << Form(" %.4g +- %.2g cm (all energies)", a.lengths[0].length, a.lengths[0].error);
+            s << "\n";
+            if (a.lengths.size() > 1)
+                for (auto &l : a.lengths) s << Form("      %8.1f keV  %.4g +- %.2g cm\n", l.energy, l.length, l.error);
+        }
+    }
+    return s.str();
+}
+
+namespace
+{
+    //! Energy range of the corrections plots: the tables and the marks, with a margin
+    void PlotRange(const CXFluxCalibration &cal, const vector<double> &marks, double &lo, double &hi)
+    {
+        lo = 1e300;
+        hi = -1e300;
+        auto take = [&](double e) {
+            lo = min(lo, e);
+            hi = max(hi, e);
+        };
+        for (auto &p : cal.efficiency) take(p.energy);
+        for (auto &a : cal.absorbers)
+            for (auto &l : a.lengths) take(l.energy);
+        for (double m : marks)
+            if (m > 0.) take(m);
+        for (auto &p : cal.points) take(p.energy);
+        if (!(hi > lo))
+        {
+            double c = hi > 0. && hi < 1e299 ? hi : 5000.;
+            lo       = 0.8 * c;
+            hi       = 1.2 * c;
+        }
+        double pad = 0.05 * (hi - lo);
+        lo         = max(0., lo - pad);
+        hi += pad;
+    }
+
+    void MarkEnergies(const vector<double> &marks, double ylo, double yhi)
+    {
+        for (double m : marks)
+        {
+            if (!(m > 0.)) continue;
+            auto *l = new TLine(m, ylo, m, yhi);
+            l->SetLineStyle(3);
+            l->SetLineColor(kGray + 1);
+            l->SetBit(kCanDelete);
+            l->Draw();
+        }
+    }
+} // namespace
+
+TCanvas *CXFlux::DrawEfficiency(const CXFluxCalibration &cal, const vector<double> &marks, const char *name)
+{
+    if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
+    auto *c = new TCanvas(name, Form("%s efficiency", cal.reference.c_str()), 900, 550);
+    c->SetLeftMargin(0.12);
+    double lo, hi;
+    PlotRange(cal, marks, lo, hi);
+    double ymax = 0.;
+    for (auto &p : cal.efficiency) ymax = max(ymax, p.value + p.error);
+    if (!(ymax > 0.)) ymax = 1.;
+    auto *frame = c->DrawFrame(lo, 0., hi, 1.25 * ymax);
+    frame->SetTitle(Form("Full-energy efficiency of %s;Energy (keV);Efficiency", cal.reference.c_str()));
+    frame->GetYaxis()->SetTitleOffset(1.3);
+    if (cal.efficiency.empty())
+    {
+        auto *t = new TLatex(0.5, 0.5, "No efficiency given: 1 is assumed");
+        t->SetNDC();
+        t->SetTextAlign(22);
+        t->SetTextFont(42);
+        t->SetBit(kCanDelete);
+        t->Draw();
+    } else
+    {
+        // posterior mean and central 68 % credible band: points drawn independently, linearly interpolated
+        const int color = TColor::GetColor("#1f5fbf");
+        const int n     = 400, ndraws = 4000;
+        vector<double> grid(n + 1);
+        for (int i = 0; i <= n; i++) grid[i] = lo + (hi - lo) * i / n;
+        vector<vector<double>> draws(n + 1);
+        for (auto &d : draws) d.reserve(ndraws);
+        cal.SampleEfficiency(grid, ndraws, [&](const vector<double> &v) {
+            for (int i = 0; i <= n; i++) draws[i].push_back(v[i]);
+        });
+        auto *line = new TGraph;
+        auto *band = new TGraph;
+        for (int i = 0; i <= n; i++)
+        {
+            CXPosterior p = CXPosterior::Of(draws[i]);
+            line->SetPoint(i, grid[i], p.mean);
+            band->SetPoint(i, grid[i], p.hi);
+            band->SetPoint(2 * n + 1 - i, grid[i], p.lo);
+        }
+        band->SetFillColor(TColor::GetColor("#c9d9f2"));
+        band->SetLineWidth(0);
+        band->SetBit(kCanDelete);
+        band->Draw("F");
+        line->SetLineColor(color);
+        line->SetLineWidth(2);
+        line->SetBit(kCanDelete);
+        line->Draw("L");
+        auto *pts = new TGraphErrors;
+        for (auto &p : cal.efficiency)
+        {
+            int n = pts->GetN();
+            pts->SetPoint(n, p.energy, p.value);
+            pts->SetPointError(n, 0., p.error);
+        }
+        pts->SetMarkerStyle(20);
+        pts->SetMarkerColor(color);
+        pts->SetLineColor(color);
+        pts->SetBit(kCanDelete);
+        pts->Draw("P");
+    }
+    MarkEnergies(marks, 0., 1.25 * ymax);
+    c->Modified();
+    c->Update();
+    return c;
+}
+
+TCanvas *CXFlux::DrawTransmission(const CXFluxCalibration &cal, const vector<double> &marks, const char *name)
+{
+    if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
+    auto *c = new TCanvas(name, Form("Transmission target -> %s", cal.reference.c_str()), 900, 550);
+    c->SetLeftMargin(0.12);
+    double lo, hi;
+    PlotRange(cal, marks, lo, hi);
+    auto *frame = c->DrawFrame(lo, 0., hi, 1.1);
+    frame->SetTitle(Form("Transmission from the target to %s;Energy (keV);Transmission", cal.reference.c_str()));
+    frame->GetYaxis()->SetTitleOffset(1.3);
+    auto *leg = new TLegend(0.45, 0.15, 0.95, 0.15 + 0.05 * (cal.absorbers.size() + 1));
+    leg->SetBorderSize(0);
+    leg->SetFillStyle(0);
+    leg->SetBit(kCanDelete);
+    const vector<int> colors = {TColor::GetColor("#d9480f"), TColor::GetColor("#2b8a3e"), TColor::GetColor("#862e9c"),
+                                TColor::GetColor("#8a6d00"), TColor::GetColor("#0b7285")};
+    const int n = 400;
+    for (size_t k = 0; k < cal.absorbers.size(); k++)
+    {
+        CXFluxCalibration one;
+        one.absorbers = {cal.absorbers[k]};
+        auto *g       = new TGraph;
+        for (int i = 0; i <= n; i++)
+        {
+            double e = lo + (hi - lo) * i / n;
+            g->SetPoint(i, e, one.Transmission(e));
+        }
+        g->SetLineColor(colors[k % colors.size()]);
+        g->SetLineStyle(2);
+        g->SetLineWidth(2);
+        g->SetBit(kCanDelete);
+        g->Draw("L");
+        leg->AddEntry(g, Form("%s, %.3g cm", cal.absorbers[k].name.c_str(), cal.absorbers[k].thickness), "l");
+    }
+    // total: posterior mean and central 68.27 % credible band (Bayesian draws of the absorbers)
+    const int color = TColor::GetColor("#1f5fbf");
+    auto *band      = new TGraph;
+    auto *tot       = new TGraph;
+    vector<double> grid(n + 1);
+    for (int i = 0; i <= n; i++) grid[i] = lo + (hi - lo) * i / n;
+    const int ndraws = 4000;
+    vector<vector<double>> draws(n + 1);
+    for (auto &d : draws) d.reserve(ndraws);
+    cal.SampleTransmission(grid, ndraws, [&](const vector<double> &T) {
+        for (int i = 0; i <= n; i++) draws[i].push_back(T[i]);
+    });
+    for (int i = 0; i <= n; i++)
+    {
+        CXPosterior p = CXPosterior::Of(draws[i]);
+        tot->SetPoint(i, grid[i], p.mean);
+        band->SetPoint(i, grid[i], p.hi);
+        band->SetPoint(2 * n + 1 - i, grid[i], p.lo);
+    }
+    band->SetFillColor(TColor::GetColor("#c9d9f2"));
+    band->SetLineWidth(0);
+    band->SetBit(kCanDelete);
+    band->Draw("F");
+    tot->SetLineColor(color);
+    tot->SetLineWidth(3);
+    tot->SetBit(kCanDelete);
+    tot->Draw("L");
+    leg->AddEntry(tot, cal.absorbers.empty() ? "no absorber" : "total: posterior mean, 68 % credible band", "l");
+    // the legend (right half) where no curve passes: bottom, middle or top of the frame
+    {
+        c->Update();
+        const double fy1 = c->GetBottomMargin(), fy2 = 1. - c->GetTopMargin(), ymax = 1.1;
+        const double h   = 0.05 * (cal.absorbers.size() + 1);
+        auto to_t        = [&](double ndc) { return (ndc - fy1) / (fy2 - fy1) * ymax; };
+        vector<TGraph *> graphs = {band, tot};
+        for (auto *o : *c->GetListOfPrimitives())
+            if (auto *g = dynamic_cast<TGraph *>(o)) graphs.push_back(g);
+        double y1 = fy1 + 0.05;
+        for (double cand : {fy1 + 0.05, 0.5 * (fy1 + fy2) - 0.5 * h, fy2 - 0.05 - h})
+        {
+            double tlo = to_t(cand) - 0.02, thi = to_t(cand + h) + 0.02;
+            bool free = true;
+            for (auto *g : graphs)
+                for (int i = 0; i < g->GetN() && free; i++)
+                    if (g->GetX()[i] >= lo + 0.4 * (hi - lo) && g->GetY()[i] >= tlo && g->GetY()[i] <= thi) free = false;
+            if (free)
+            {
+                y1 = cand;
+                break;
+            }
+        }
+        // (a legend not painted yet holds its NDC position in Y1, Y2)
+        leg->SetY1(y1);
+        leg->SetY2(y1 + h);
+    }
+    leg->Draw();
+    MarkEnergies(marks, 0., 1.1);
+    c->Modified();
+    c->Update();
+    return c;
 }
 
 TCanvas *CXFlux::DrawGammaPerKeV(TH1 *g, const string &title, double beam_energy, const CXRunFlux &f, const char *name)
@@ -863,9 +1694,10 @@ TCanvas *CXFlux::DrawGammaPerKeV(TH1 *g, const string &title, double beam_energy
     g->SetStats(false);
     g->GetYaxis()->SetTitleOffset(1.3);
     g->SetBit(kCanDelete);
+    double ymax = g->GetMaximum();
+    g->SetMaximum(1.3 * ymax); // room for the text above the curve
     g->Draw("hist");
     c->Update();
-    double ymax = g->GetMaximum();
     auto vline  = [&](double x, int style, int color) {
         auto *l = new TLine(x, 0., x, ymax);
         l->SetLineStyle(style);
@@ -876,10 +1708,12 @@ TCanvas *CXFlux::DrawGammaPerKeV(TH1 *g, const string &title, double beam_energy
     if (beam_energy > 0.) vline(beam_energy, 2, kGray + 2);
     if (f.shape_fwhm > 0.)
     {
-        auto *t = new TLatex(0.62, 0.82, Form("#splitline{N_{#gamma} = %.4g #pm %.2g}{FWHM %.1f keV, centroid %.1f keV%s}",
-                                              f.n_gamma, f.n_gamma_err, f.shape_fwhm, f.shape_centroid,
-                                              f.shape_assumed ? " (Gaussian)" : ""));
+        TString first = f.rate > 0. ? Form("#Phi = %.4g #pm %.2g #gamma/s", f.rate, f.rate_err)
+                                    : Form("N_{#gamma} = %.4g #pm %.2g", f.n_gamma, f.n_gamma_err);
+        auto *t = new TLatex(0.94, 0.85, Form("#splitline{%s}{FWHM %.1f keV, centroid %.1f keV%s}", first.Data(),
+                                              f.shape_fwhm, f.shape_centroid, f.shape_assumed ? " (Gaussian)" : ""));
         t->SetNDC();
+        t->SetTextAlign(32);
         t->SetTextSize(0.035);
         t->SetTextFont(42);
         t->SetBit(kCanDelete);
