@@ -24,6 +24,10 @@ The last analysis suite is also reopened (see [AnalysisSuite.md §2](AnalysisSui
 | `Restore_Session` | Restore the file, the tool tabs, the canvas tabs and the histograms |
 | `Reopen_Last_Suite` | Reopen the last analysis suite (ignored when `Default_Suite` is set) |
 
+## Tool sidebar width
+
+The sidebar holding the tool tabs (Files, Analysis Suite, Peak Fitter…) is never narrower than its open tabs need: no button, label or entry of an open tab is cut off. This holds when the window is resized or maximized and when the splitter is dragged. The splitter can still make the sidebar wider, and it keeps that width. Opening a tab that needs more room widens the sidebar.
+
 ## File browser
 
 The tree of the Files tab starts at the directory cubix was launched in, not at `/`. The `..` item above it moves the top of the tree one directory up: double click it. The directory you came from stays open and highlighted. At `/` there is no `..`.

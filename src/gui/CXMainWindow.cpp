@@ -43,6 +43,12 @@
 #include "TGSplitter.h"
 #include "TRootEmbeddedCanvas.h"
 #include "TGTab.h"
+#include "TGButton.h"
+#include "TGLabel.h"
+#include "TGLayout.h"
+#include "TGCanvas.h"
+#include "TGScrollBar.h"
+#include "TMath.h"
 #include "TGStatusBar.h"
 #include "TVirtualPadEditor.h"
 #include "TGedEditor.h"
@@ -1090,6 +1096,7 @@ void CXMainWindow::ToggleTab(Bool_t &Enable, TGCompositeFrame *tab, const char *
 
         // fMainTab->MapSubwindows();
         fMainTab->Layout();
+        Layout(); // the new tab may need a wider sidebar
     }
     else
     {
@@ -1147,6 +1154,49 @@ void CXMainWindow::SaveCanvasAs()
         fn.Append(fi.fFileTypes[1]);
 
     fCanvas->SaveAs(fn);
+}
+
+namespace {
+/// Width a frame needs so that none of its buttons, labels and fixed-size widgets is cut off.
+/// ROOT's default sizes cannot be used: the cubix panels are fixed-width frames, and list views, text views or
+/// canvases report their current width, which follows the sidebar. Here a widget that stretches with its row
+/// (kLHintsExpandX) can shrink to nothing; rows add up their widgets, columns take the widest one.
+UInt_t NeededWidth(TGFrame *frame, Bool_t expands)
+{
+    if (auto *composite = dynamic_cast<TGCompositeFrame *>(frame)) {
+        const Bool_t row = dynamic_cast<TGHorizontalLayout *>(composite->GetLayoutManager()) != nullptr;
+        UInt_t need = 0;
+        TIter next(composite->GetList());
+        while (auto *el = static_cast<TGFrameElement *>(next())) {
+            if (!(el->fState & kIsVisible)) continue;
+            UInt_t w = NeededWidth(el->fFrame, el->fLayout && (el->fLayout->GetLayoutHints() & kLHintsExpandX));
+            if (el->fLayout) w += el->fLayout->GetPadLeft() + el->fLayout->GetPadRight();
+            need = row ? need + w : TMath::Max(need, w);
+        }
+        need += 2 * composite->GetBorderWidth();
+        if (dynamic_cast<TGGroupFrame *>(composite)) need += 8; // its frame line
+        return need;
+    }
+    if (dynamic_cast<TGButton *>(frame) || dynamic_cast<TGLabel *>(frame))
+        return frame->GetDefaultWidth(); // sized by their text or picture
+    return expands ? 0 : frame->GetWidth(); // a widget given a size (a combo box, a number entry...) keeps it
+}
+} // namespace
+
+void CXMainWindow::Layout()
+{
+    // The sidebar has a fixed width (set by the splitter): it never gets narrower than its open tabs need,
+    // whatever the window size or splitter position. Wider is up to the user.
+    if (fTGCanvas && fMainTab) {
+        UInt_t need = 0;
+        for (Int_t i = 0; i < fMainTab->GetNumberOfTabs(); ++i) need = TMath::Max(need, NeededWidth(fMainTab->GetTabContainer(i), kTRUE));
+        // around the tab contents: the tab frame (2 px a side), the tab's right padding (4 px), the sidebar border and
+        // its scroll bar. Not measured from the frames: DoRefresh shrinks the tab before laying out.
+        need += 2 * 2 + 4 + 2 * fTGCanvas->GetBorderWidth();
+        if (fTGCanvas->GetVScrollbar() && fTGCanvas->GetVScrollbar()->IsMapped()) need += fTGCanvas->GetVScrollbar()->GetWidth();
+        if (fTGCanvas->GetWidth() < need) fTGCanvas->Resize(need, fTGCanvas->GetHeight());
+    }
+    TGMainFrame::Layout();
 }
 
 void CXMainWindow::DoRefresh()

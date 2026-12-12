@@ -257,6 +257,9 @@ public:
     void RefreshPads();
     void DoRefresh();
 
+    //! Widens the tool tab sidebar to what its open tabs need, so that no button is cut off, then lays out the window
+    void Layout() override;
+
     void OpenTreeViewer() { Emit("OpenTreeViewer()"); } //*SIGNAL*
     void OpenLS() { Emit("OpenLS()"); }                 //*SIGNAL*
 
