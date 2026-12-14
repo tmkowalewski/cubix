@@ -155,14 +155,18 @@ struct CXSuiteTransition
     bool has_energy = false;
 };
 
-/// A known gamma line that is not a transition of the nucleus: room background, calibration standard...
+/// A gamma line that is not a transition of the suite nucleus. Without a nucleus it is a background/contaminant line
+/// (room background, contamination, calibration source), possible in every run; with one ("11B") it is a line of a
+/// nucleus of the targets, possible only in the runs whose target holds that element.
 struct CXSuiteKnownLine
 {
     int id = -1;
     std::string name;                    ///< ex: 40K
     double energy = 0., energy_err = 0.; ///< keV, emitted at rest (no Doppler shift)
-    std::string kind = "background";     ///< "background", "calibration" or "other"
+    std::string kind = "background";     ///< "background", "contaminant", "calibration" or "other"
     std::string notes;
+    std::string nucleus; ///< nucleus of a target emitting the line ("11B"); empty: background/contaminant line
+    bool shown = true;   ///< drawn as a spectrum marker
 };
 
 struct CXSuiteObservation
@@ -250,6 +254,15 @@ class CXAnalysisSuite
     void RemoveRun(int id);          ///< and its observations
     void RemoveTarget(int id);       ///< the runs that used it have no target
     std::vector<int> GetRunsOfTarget(int target_id) const;
+    //! The target holds an isotope of the element of nucleus ("11B": B)
+    static bool TargetHoldsNucleus(const CXSuiteTarget &target, const std::string &nucleus);
+    //! The target of the run holds the element of nucleus. True when the run, its target or the nucleus is not known:
+    //! nothing is filtered out then
+    bool RunHoldsNucleus(int run_id, const std::string &nucleus);
+    //! The line can be seen in the run: a background/contaminant line, or a line of a nucleus of the run's target
+    bool LineInRun(const CXSuiteKnownLine &line, int run_id);
+    //! Targets holding the nucleus of a line (none for a background/contaminant line)
+    std::vector<int> TargetsOfLine(const CXSuiteKnownLine &line) const;
     void RemoveDetector(const std::string &name);
     void RemoveLevel(int id);        ///< and its transitions (their observations become unassigned)
     void RemoveTransition(int id);   ///< its observations become unassigned

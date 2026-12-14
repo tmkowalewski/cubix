@@ -82,7 +82,9 @@ namespace
         kM_LineAdd,
         kM_LineCommon,
         kM_LineEdit,
+        kM_LineToggle,
         kM_LineDelete,
+        kM_TargetAddLine,
         kM_FluxCalibration,
         kM_RunFlux,
         kM_RunFluxPlot,
@@ -148,7 +150,7 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     MakeButton(hf, this, "+ Run", "AddRun()", "Add a beam-energy run");
     MakeButton(hf, this, "+ Detector", "AddDetector()", "Add a detector and its position");
     MakeButton(hf, this, "+ Level", "AddLevel()", "Add a level to the level scheme");
-    MakeButton(hf, this, "+ Line", "AddKnownLine()", "Add a known line (room background, calibration source...)");
+    MakeButton(hf, this, "+ Line", "AddKnownLine()", "Add a background/contaminant line (room background, contamination, calibration source...)");
     MakeButton(hf, this, "+ Target", "AddTarget()", "Add a target: mass, diameter, composition -> areal density");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
 
@@ -176,11 +178,11 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     hf                = new TGHorizontalFrame(group);
     fMarkTransitions  = new TGCheckButton(hf, "Transitions");
     fMarkEscapes      = new TGCheckButton(hf, "SE/DE");
-    fMarkLines        = new TGCheckButton(hf, "Known lines");
+    fMarkLines        = new TGCheckButton(hf, "Lines");
     fMarkAuto         = new TGCheckButton(hf, "Auto");
     fMarkTransitions->SetToolTipText("Expected position of the transitions for the detectors of the histogram");
     fMarkEscapes->SetToolTipText("Also mark the single- and double-escape peaks of the transitions already identified (with a full-energy fit)");
-    fMarkLines->SetToolTipText("Mark the known lines (background, calibration)");
+    fMarkLines->SetToolTipText("Mark the background/contaminant lines and the lines of the nuclei of the run's target (hidden lines are not marked)");
     fMarkAuto->SetToolTipText("Mark each 1D histogram when it is drawn");
     fMarkTransitions->SetState(kButtonDown);
     fMarkLines->SetState(kButtonDown);
@@ -669,7 +671,21 @@ void CXSuiteManager::RefreshTree()
             AddTreeItem(folder, text, make(kRunItem, r.id), open, "h1_t.xpm");
         }
 
-        // targets
+        // lines sorted by energy; a line item lists its fits
+        vector<int> lines;
+        for (auto &k : fSuite->fKnownLines) lines.push_back(k.id);
+        sort(lines.begin(), lines.end(), [this](int a, int b) { return fSuite->GetKnownLine(a)->energy < fSuite->GetKnownLine(b)->energy; });
+        auto addLine = [&](TGListTreeItem *parent, int kid) {
+            auto *k         = fSuite->GetKnownLine(kid);
+            vector<int> obs = fSuite->GetObservationsOfKnownLine(kid);
+            TString text    = Form("%s  %s keV  [%s]", k->name.c_str(), FormatValue(k->energy, k->energy_err, 3).Data(), k->kind.c_str());
+            if (!obs.empty()) text += Form("  (%zu fits)", obs.size());
+            if (!k->shown) text += "  [hidden]";
+            TGListTreeItem *kitem = AddTreeItem(parent, text, make(kKnownLineItem, kid), open, "arrow_right.xpm");
+            for (int oid : obs) AddTreeItem(kitem, obsLabel(*fSuite->GetObservation(oid), false), make(kObservationItem, oid), open, "h1_t.xpm");
+        };
+
+        // targets, with the lines of their nuclei
         folder = AddTreeItem(root, Form("Targets (%zu)", fSuite->fTargets.size()), make(kTargetsFolder), open);
         for (auto &t : fSuite->fTargets)
         {
@@ -677,7 +693,10 @@ void CXSuiteManager::RefreshTree()
             if (t.result.computed)
                 text += Form(", %s: %s /mm2", t.result.isotope.c_str(), CXTarget::FormatValue(t.result.mean, t.result.sd).c_str());
             text += ")";
-            AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
+            TGListTreeItem *titem = AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
+            for (int kid : lines)
+                if (auto *k = fSuite->GetKnownLine(kid); !k->nucleus.empty() && CXAnalysisSuite::TargetHoldsNucleus(t, k->nucleus))
+                    addLine(titem, kid);
         }
 
         // beam flux: calibration and corrections
@@ -746,20 +765,12 @@ void CXSuiteManager::RefreshTree()
             }
         }
 
-        // known lines
-        vector<int> lines;
-        for (auto &k : fSuite->fKnownLines) lines.push_back(k.id);
-        sort(lines.begin(), lines.end(), [this](int a, int b) { return fSuite->GetKnownLine(a)->energy < fSuite->GetKnownLine(b)->energy; });
-        folder = AddTreeItem(root, Form("Known lines (%zu)", lines.size()), make(kKnownLinesFolder), open);
+        // background/contaminant lines; a line of a nucleus that no target holds is kept here, not to be lost
+        vector<int> background;
         for (int kid : lines)
-        {
-            auto *k          = fSuite->GetKnownLine(kid);
-            vector<int> obs  = fSuite->GetObservationsOfKnownLine(kid);
-            TString text     = Form("%s  %s keV  [%s]", k->name.c_str(), FormatValue(k->energy, k->energy_err, 3).Data(), k->kind.c_str());
-            if (!obs.empty()) text += Form("  (%zu fits)", obs.size());
-            TGListTreeItem *kitem = AddTreeItem(folder, text, make(kKnownLineItem, kid), open, "arrow_right.xpm");
-            for (int oid : obs) AddTreeItem(kitem, obsLabel(*fSuite->GetObservation(oid), false), make(kObservationItem, oid), open, "h1_t.xpm");
-        }
+            if (fSuite->TargetsOfLine(*fSuite->GetKnownLine(kid)).empty()) background.push_back(kid);
+        folder = AddTreeItem(root, Form("Background/Contaminant Lines (%zu)", background.size()), make(kKnownLinesFolder), open);
+        for (int kid : background) addLine(folder, kid);
 
         // unassigned fits
         vector<int> unassigned;
@@ -981,7 +992,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
           << (o->feeding_level_id >= 0 ? fSuite->LevelLabel(o->feeding_level_id) : string("the initial level (direct)")) << "\n";
         if (!o->fit.workspace.empty()) s << "Workspace: " << o->fit.workspace << "\n";
         if (auto *k = fSuite->GetKnownLine(o->known_line_id); k && !fSuite->GetTransition(o->transition_id))
-            s << "Known line " << FormatValue(k->energy, k->energy_err, 3) << " keV: E + escape - line = "
+            s << "Line " << FormatValue(k->energy, k->energy_err, 3) << " keV: E + escape - line = "
               << FormatValue(o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - k->energy, o->peak.centroid_err) << " keV\n";
         if (!o->notes.empty()) s << "Notes: " << o->notes << "\n";
         break;
@@ -990,8 +1001,24 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
     {
         auto *k = fSuite->GetKnownLine(ref.id);
         if (!k) break;
-        s << "Known line " << k->name << ": " << FormatValue(k->energy, k->energy_err, 3) << " keV  [" << k->kind << "]\n"
-          << "Fits (position + escape energy - line energy):\n";
+        s << "Line " << k->name << ": " << FormatValue(k->energy, k->energy_err, 3) << " keV  [" << k->kind << "]"
+          << (k->shown ? "" : "  [hidden: not marked]") << "\n";
+        if (k->nucleus.empty())
+            s << "Background/contaminant line: marked in every run\n";
+        else
+        {
+            vector<int> targets = fSuite->TargetsOfLine(*k);
+            s << "Line of " << k->nucleus << ": marked in the runs whose target holds it";
+            if (targets.empty()) s << " (no target holds it: only in runs without a target)";
+            else
+            {
+                s << " (targets:";
+                for (int tid : targets) s << " " << fSuite->GetTarget(tid)->name;
+                s << ")";
+            }
+            s << "\n";
+        }
+        s << "Fits (position + escape energy - line energy):\n";
         double sw = 0., swx = 0.;
         for (int oid : fSuite->GetObservationsOfKnownLine(k->id))
         {
@@ -1093,19 +1120,21 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
     case kTargetItem:
         m->AddEntry("Edit target...", kM_TargetEdit);
         m->AddEntry("Duplicate target...", kM_TargetCopy);
+        m->AddEntry("Add line of this target...", kM_TargetAddLine);
         m->AddEntry("Plot areal density posterior", kM_TargetPosterior);
         m->AddSeparator();
         m->AddEntry("Delete target", kM_TargetDelete);
         break;
     case kLevelsFolder: m->AddEntry("Add level...", kM_AddLevel); break;
     case kKnownLinesFolder:
-        m->AddEntry("Add known line...", kM_LineAdd);
+        m->AddEntry("Add background/contaminant line...", kM_LineAdd);
         m->AddEntry("Add the common background lines", kM_LineCommon);
         break;
     case kKnownLineItem:
-        m->AddEntry("Edit known line...", kM_LineEdit);
+        m->AddEntry("Edit line...", kM_LineEdit);
+        if (auto *k = fSuite->GetKnownLine(ref->id)) m->AddEntry(k->shown ? "Hide Line" : "Show Line", kM_LineToggle);
         m->AddSeparator();
-        m->AddEntry("Delete known line", kM_LineDelete);
+        m->AddEntry("Delete line", kM_LineDelete);
         break;
     case kRunItem:
         m->AddEntry("Edit run...", kM_RunEdit);
@@ -1346,9 +1375,20 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_LineEdit:
         if (EditKnownLine(target.id)) Commit();
         return;
+    case kM_LineToggle:
+        if (auto *k = fSuite->GetKnownLine(target.id))
+        {
+            k->shown = !k->shown;
+            Commit();
+        }
+        return;
+    case kM_TargetAddLine:
+        if (auto *t = fSuite->GetTarget(target.id))
+            if (NewKnownLineDialog(0., t->isotope.empty() && !t->elements.empty() ? t->elements[0].symbol : t->isotope) >= 0) Commit();
+        return;
     case kM_LineDelete:
         if (auto *k = fSuite->GetKnownLine(target.id))
-            if (Confirm("Delete known line", Form("Delete the known line %s?\nIts %zu fit(s) become unassigned.",
+            if (Confirm("Delete line", Form("Delete the line %s?\nIts %zu fit(s) become unassigned.",
                                                   fSuite->KnownLineLabel(k->id).c_str(), fSuite->GetObservationsOfKnownLine(k->id).size())))
             {
                 fSuite->RemoveKnownLine(target.id);
@@ -1799,8 +1839,10 @@ Bool_t CXSuiteManager::EditTransition(int transition_id)
     return kTRUE;
 }
 
-vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, const vector<string> &dets, double emax)
+vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, const vector<string> &dets, double emax, int run_id)
 {
+    // run_id >= 0: only what can be seen in that run (the suite nucleus and the lines of the nuclei of its target)
+    const bool nucleus_in_run = fSuite->RunHoldsNucleus(run_id, fSuite->fNucleus);
     vector<Suggestion> v;
     const auto &types = CXAnalysisSuite::PeakTypes();
     // full-energy, single- and double-escape peaks: keep the type that matches best
@@ -1817,13 +1859,15 @@ vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, cons
     };
     for (auto &t : fSuite->fTransitions)
     {
+        if (!nucleus_in_run) break;
         // emax >= 0: top of the beam window, a transition from a level above it cannot be in this run
         auto *li = fSuite->GetLevel(t.from_level);
         if (emax >= 0. && li && li->energy > emax) continue;
         double eg = 0.;
         if (fSuite->GetExpectedGammaEnergy(t, dets, eg)) best(t.id, eg, fSuite->IsIdentified(t.id));
     }
-    for (auto &k : fSuite->fKnownLines) best(CXSuiteSaveDialog::LineChoice(k.id), k.energy, false);
+    for (auto &k : fSuite->fKnownLines)
+        if (fSuite->LineInRun(k, run_id)) best(CXSuiteSaveDialog::LineChoice(k.id), k.energy, false);
     sort(v.begin(), v.end(), [](const Suggestion &a, const Suggestion &b) { return fabs(a.diff) < fabs(b.diff); });
     return v;
 }
@@ -1860,9 +1904,11 @@ void CXSuiteManager::AddKnownLine()
     if (NewKnownLineDialog(0.) >= 0) Commit();
 }
 
-int CXSuiteManager::NewKnownLineDialog(double e)
+int CXSuiteManager::NewKnownLineDialog(double e, const string &nucleus)
 {
     int id = fSuite->AddKnownLine("", e).id;
+    fSuite->GetKnownLine(id)->nucleus = nucleus;
+    if (!nucleus.empty()) fSuite->GetKnownLine(id)->kind = "other";
     if (!EditKnownLine(id))
     {
         fSuite->RemoveKnownLine(id);
@@ -1878,14 +1924,18 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     TString name   = k->name;
     TString energy = Form("%g", k->energy);
     TString err    = Form("%g", k->energy_err);
-    TString kind   = k->kind;
-    TString notes  = k->notes;
+    TString kind    = k->kind;
+    TString notes   = k->notes;
+    TString nucleus = k->nucleus;
+    TString shown   = k->shown ? "yes" : "no";
 
-    auto *diag = new CXDialogBox(DialogParent(), k->name.empty() ? "New known line" : Form("Known line %s", k->name.c_str()));
+    auto *diag = new CXDialogBox(DialogParent(), k->name.empty() ? "New line" : Form("Line %s", k->name.c_str()));
     diag->Add("Name (ex: 40K, 11B)", name);
     diag->Add("Energy (keV, at rest)", energy);
     diag->Add("Energy uncertainty (keV)", err);
-    diag->AddCombo("Kind", kind, {"background", "calibration", "other"});
+    diag->AddCombo("Kind", kind, {"background", "contaminant", "calibration", "other"});
+    diag->Add("Nucleus of a target (ex: 11B; empty: background/contaminant line)", nucleus);
+    diag->AddCombo("Shown as a spectrum marker", shown, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
@@ -1895,8 +1945,21 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     name = name.Strip(TString::kBoth);
     if (name.IsNull() || !ParseDouble(energy, e) || e <= 0. || !ParseDouble(err, de) || de < 0.)
     {
-        gbash_color->ErrorMessage("Invalid name or energy of the known line");
+        gbash_color->ErrorMessage("Invalid name or energy of the line");
         return kFALSE;
+    }
+    // the nucleus as "11B": its element is matched with the elements of the targets
+    string nuc = nucleus.Strip(TString::kBoth).Data();
+    if (!nuc.empty())
+    {
+        string symbol;
+        int A = 0;
+        if (!CXTarget::ParseIsotope(nuc, symbol, A))
+        {
+            gbash_color->ErrorMessage(Form("Nucleus '%s' not understood: give it as 11B", nuc.c_str()));
+            return kFALSE;
+        }
+        nuc = to_string(A) + symbol;
     }
     k             = fSuite->GetKnownLine(line_id);
     k->name       = name.Data();
@@ -1904,6 +1967,8 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     k->energy_err = de;
     k->kind       = kind.Data();
     k->notes      = notes.Data();
+    k->nucleus    = nuc;
+    k->shown      = (shown != "no");
     return kTRUE;
 }
 
@@ -2059,7 +2124,7 @@ Bool_t CXSuiteManager::AssignObservation(int obs_id)
     auto *o = fSuite->GetObservation(obs_id);
     if (o == nullptr) return kFALSE;
 
-    const TString unassigned = "unassigned", newtr = "<new transition...>", newline = "<new known line...>";
+    const TString unassigned = "unassigned", newtr = "<new transition...>", newline = "<new line...>";
     vector<TString> choices = {unassigned, newtr, newline};
     map<TString, int> ids; // transition id or CXSuiteSaveDialog::LineChoice(line id)
     TString sel = unassigned;
@@ -2068,7 +2133,7 @@ Bool_t CXSuiteManager::AssignObservation(int obs_id)
                                                            : CXSuiteSaveDialog::kUnassigned;
     double lo = 0., emax = -1.;
     if (!fSuite->GetBeamWindow(o->run_id, lo, emax)) emax = -1.;
-    auto suggestions = SuggestTargets(o->peak.centroid, o->detectors, emax);
+    auto suggestions = SuggestTargets(o->peak.centroid, o->detectors, emax, o->run_id);
     bool has_current = false;
     for (auto &sg : suggestions)
         if (sg.choice == current) has_current = true;
@@ -2240,7 +2305,7 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
                 row.preselect      = CXSuiteSaveDialog::kNewTransition;
                 row.type_preselect = 0;
             }
-            for (auto &sg : SuggestTargets(p.centroid, dets, emax))
+            for (auto &sg : SuggestTargets(p.centroid, dets, emax, run_guess))
             {
                 row.options.emplace_back(sg.choice, SuggestionLabel(sg).Data());
                 if (row.preselect == CXSuiteSaveDialog::kUnassigned && fabs(sg.diff) <= fSuite->fSettings.match_tolerance)
@@ -2593,7 +2658,9 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
         n++;
     };
 
-    if (fMarkTransitions->GetState() == kButtonDown)
+    // a run whose target does not hold the suite nucleus has none of its transitions
+    const bool nucleus_in_run = fSuite->RunHoldsNucleus(run_id, fSuite->fNucleus);
+    if (fMarkTransitions->GetState() == kButtonDown && nucleus_in_run)
         for (auto &t : fSuite->fTransitions)
             for (auto &type : types)
             {
@@ -2617,6 +2684,7 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
             for (auto &type : {string("full-energy")}) // the known lines list their seen escapes themselves
             {
                 if (emax >= 0. && k.energy > emax) continue;
+                if (!k.shown || !fSuite->LineInRun(k, run_id)) continue; // hidden, or not from the target of this run
                 double e    = k.energy - CXAnalysisSuite::EscapeEnergy(type);
                 string tag  = CXAnalysisSuite::PeakTypeTag(type);
                 TString lab = Form("%s%s %.1f", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(), e);
@@ -2625,7 +2693,7 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
                                     fSuite->KnownLineLabel(k.id).c_str(), e);
                 draw(CXSuiteMarker::kKnownLine, k.id, type, e, lab, info, done, kGray + 2);
             }
-    if (fMarkBranches->GetState() == kButtonDown) n += DrawBranchMarkers(pad, h, dets, run_id);
+    if (fMarkBranches->GetState() == kButtonDown && nucleus_in_run) n += DrawBranchMarkers(pad, h, dets, run_id);
     if (save) save->cd();
     pad->Modified();
     pad->Update();

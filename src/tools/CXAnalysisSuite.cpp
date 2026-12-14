@@ -753,6 +753,8 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             k.energy_err = jk.value("energy_err_keV", 0.);
             k.kind       = jk.value("kind", string("background"));
             k.notes      = jk.value("notes", string());
+            k.nucleus    = jk.value("nucleus", string());
+            k.shown      = jk.value("shown", true);
             s->fKnownLines.push_back(k);
         }
     } catch (const exception &e)
@@ -888,7 +890,9 @@ bool CXAnalysisSuite::Save(string &error) const
                              {"energy_keV", k.energy},
                              {"energy_err_keV", k.energy_err},
                              {"kind", k.kind},
-                             {"notes", k.notes}});
+                             {"notes", k.notes},
+                             {"nucleus", k.nucleus},
+                             {"shown", k.shown}});
     j["known_lines"] = lines;
 
     // write to a temporary file first: a crash while writing never corrupts the suite
@@ -1238,6 +1242,42 @@ vector<int> CXAnalysisSuite::GetRunsOfTarget(int target_id) const
     vector<int> v;
     for (auto &r : fRuns)
         if (r.target_id == target_id) v.push_back(r.id);
+    return v;
+}
+
+bool CXAnalysisSuite::TargetHoldsNucleus(const CXSuiteTarget &target, const string &nucleus)
+{
+    string symbol;
+    int A = 0;
+    if (!CXTarget::ParseIsotope(nucleus, symbol, A)) return false;
+    for (auto &el : target.elements)
+        if (CXTarget::NormalizeSymbol(el.symbol) == symbol) return true;
+    return false;
+}
+
+bool CXAnalysisSuite::RunHoldsNucleus(int run_id, const string &nucleus)
+{
+    auto *r = GetRun(run_id);
+    if (r == nullptr || nucleus.empty()) return true;
+    auto *t = GetTarget(r->target_id);
+    if (t == nullptr || t->elements.empty()) return true;
+    string symbol;
+    int A = 0;
+    if (!CXTarget::ParseIsotope(nucleus, symbol, A)) return true;
+    return TargetHoldsNucleus(*t, nucleus);
+}
+
+bool CXAnalysisSuite::LineInRun(const CXSuiteKnownLine &line, int run_id)
+{
+    return line.nucleus.empty() || RunHoldsNucleus(run_id, line.nucleus);
+}
+
+vector<int> CXAnalysisSuite::TargetsOfLine(const CXSuiteKnownLine &line) const
+{
+    vector<int> v;
+    if (line.nucleus.empty()) return v;
+    for (auto &t : fTargets)
+        if (TargetHoldsNucleus(t, line.nucleus)) v.push_back(t.id);
     return v;
 }
 

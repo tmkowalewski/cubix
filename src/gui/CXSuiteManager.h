@@ -216,7 +216,8 @@ class CXSuiteManager : public TGVerticalFrame
     //! Edits a target (-1: a new one; copy_from >= 0: a new one starting from that target)
     Bool_t EditTarget(int target_id, int copy_from = -1);
     //! Creates a known line for a peak at energy e (keV, at rest); -1 when cancelled
-    int NewKnownLineDialog(double e);
+    //! New line at energy e (0: to be given); nucleus: of a target ("11B"), empty for a background/contaminant line
+    int NewKnownLineDialog(double e, const std::string &nucleus = "");
     //! Asks what to do with fits of the same target, type, run and detectors: kMBYes (replace), kMBNo (keep both), kMBCancel
     Int_t AskDuplicates(const std::vector<int> &duplicates, const TString &what, const TString &yes_text);
     void DrawMarkersOnPad(TVirtualPad *pad);
@@ -237,7 +238,7 @@ class CXSuiteManager : public TGVerticalFrame
     int AddENSDFLevel(const CXENSDFLevel &e, const std::string &jpi = "");
 
     //! Transitions and known lines sorted by the distance between their expected peak position (best peak type) and e
-    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, double emax = -1.);
+    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, double emax = -1., int run_id = -1);
     TString SuggestionLabel(const Suggestion &s);
     std::vector<int> SortedLevels();
 
