@@ -17,10 +17,14 @@
 
 #include "CXSuiteFlux.h"
 
+class CXBayesianFitter;
 class TGComboBox;
+class TGNumberEntry;
+class TGTextButton;
 class TGLabel;
 class TGTextEntry;
 class TGTextView;
+class TH1;
 class TH1D;
 
 class CXRunFluxDialog : public TGTransientFrame
@@ -52,6 +56,10 @@ class CXRunFluxDialog : public TGTransientFrame
         kTimeRunInfo,
         kShapeChoose,
         kShapeNone,
+        kShapeFit,
+        kShapeDraw,
+        kShapeMCMC,
+        kShapeMethod,
         kCompute,
         kPlot
     };
@@ -72,11 +80,24 @@ class CXRunFluxDialog : public TGTransientFrame
     TGTextEntry *fLive       = nullptr;
     TGTextEntry *fLiveErr    = nullptr;
     TGLabel *fShapeSource    = nullptr;
+    TGComboBox *fShapeUse    = nullptr; ///< histogram or fit
+    TGTextEntry *fShapeLo    = nullptr; ///< range of the beam shape (keV; empty: the whole histogram)
+    TGTextEntry *fShapeHi    = nullptr;
+    TGTextEntry *fFitLo      = nullptr; ///< fit range (keV; empty: the shape's range)
+    TGTextEntry *fFitHi      = nullptr;
+    TGComboBox *fFitMethod   = nullptr; ///< least squares or Bayesian
+    TGNumberEntry *fFitSteps = nullptr;
+    TGNumberEntry *fFitBurn  = nullptr;
+    TGNumberEntry *fFitCL    = nullptr;
+    TGTextButton *fMCMCButton = nullptr;
+    std::shared_ptr<CXBayesianFitter> fShapeSampler; ///< MCMC of the last Bayesian fit of the shape
     TGTextView *fResults     = nullptr;
 
     std::string RunFile();
     //! Reads the entries into fFlux; false on an invalid number
     Bool_t ReadEntries();
+    //! The measured beam shape (pending, else flux/beam_shape of the run file); nullptr if none
+    std::unique_ptr<TH1> MeasuredShape();
     //! Writes the pending beam shape into the run file
     Bool_t WritePendingShape();
     void UpdateLabels();

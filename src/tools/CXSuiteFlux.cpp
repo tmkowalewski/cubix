@@ -16,6 +16,7 @@
 #include "Math/QuantFuncMathCore.h"
 #include "TCanvas.h"
 #include "TF1.h"
+#include "TFitResult.h"
 #include "TMatrixDSym.h"
 #include "TDirectory.h"
 #include "TGraph.h"
@@ -40,6 +41,8 @@ using namespace std;
 
 const char *CXFlux::kDirectory   = "flux";
 const char *CXFlux::kBeamShape   = "beam_shape";
+const char *CXFlux::kBeamShapeFit  = "beam_shape_fit";
+const char *CXFlux::kBeamShapeUsed = "beam_shape_used";
 const char *CXFlux::kGammaPerKeV = "gamma_per_keV";
 const char *CXFlux::kGammaPerKeVs = "gamma_per_keV_s";
 
@@ -946,6 +949,380 @@ TH1D *CXFlux::GaussianShape(double centroid, double fwhm, const char *name)
     return h;
 }
 
+// ---- fit of the beam shape
+
+const char *CXShapeFit::Formula()
+{
+    // one exponent, so the unused branch cannot overflow
+    return "[0]*exp(((x-[1])/[2]>=-[3])*(-0.5*((x-[1])/[2])^2)+((x-[1])/[2]<-[3])*(0.5*[3]*[3]+[3]*(x-[1])/[2]))";
+}
+
+double CXShapeFit::Eval(double e) const
+{
+    if (!(sigma > 0.)) return 0.;
+    double t = (e - centroid) / sigma;
+    return amplitude * (t >= -tail ? exp(-0.5 * t * t) : exp(0.5 * tail * tail + tail * t));
+}
+
+double CXShapeFit::FWHM() const
+{
+    const double r = sqrt(2. * log(2.)); // half maximum of the Gaussian side at t = +-r
+    double left    = tail >= r ? r : (log(2.) + 0.5 * tail * tail) / tail;
+    return sigma * (r + left);
+}
+
+namespace
+{
+//! Integral of the shape model over [e1, e2]
+double IntegrateFit(const CXShapeFit &f, double e1, double e2)
+{
+    const double s = f.sigma, k = f.tail, t1 = (e1 - f.centroid) / s, t2 = (e2 - f.centroid) / s;
+    double sum = 0.;
+    // tail part, t < -k
+    if (t1 < -k)
+    {
+        double b = min(t2, -k);
+        sum += exp(0.5 * k * k) * (exp(k * b) - exp(k * t1)) / k;
+    }
+    // Gaussian part, t >= -k
+    if (t2 > -k)
+    {
+        double a = max(t1, -k);
+        sum += sqrt(2. * M_PI) * (ROOT::Math::normal_cdf(t2) - ROOT::Math::normal_cdf(a));
+    }
+    return f.amplitude * s * sum;
+}
+
+//! The bins of h whose centres are in [lo, hi], as a new histogram
+TH1D *CutShape(TH1 *h, double lo, double hi, const char *name)
+{
+    int b1 = h->GetXaxis()->FindFixBin(lo), b2 = h->GetXaxis()->FindFixBin(hi);
+    b1 = max(b1, 1);
+    b2 = min(b2, h->GetNbinsX());
+    if (h->GetBinCenter(b1) < lo) b1++;
+    if (h->GetBinCenter(b2) > hi) b2--;
+    if (b2 < b1) return nullptr;
+    vector<double> edges;
+    for (int b = b1; b <= b2 + 1; b++) edges.push_back(h->GetXaxis()->GetBinLowEdge(b));
+    auto *c = new TH1D(name, h->GetTitle(), b2 - b1 + 1, edges.data());
+    c->SetDirectory(nullptr);
+    for (int b = b1; b <= b2; b++)
+    {
+        c->SetBinContent(b - b1 + 1, h->GetBinContent(b));
+        c->SetBinError(b - b1 + 1, h->GetBinError(b));
+    }
+    c->GetXaxis()->SetTitle("Energy (keV)");
+    c->GetYaxis()->SetTitle(h->GetYaxis()->GetTitle());
+    return c;
+}
+} // namespace
+
+void CXFlux::ShapeRange(TH1 *h, const CXRunFlux &flux, double &lo, double &hi)
+{
+    if (flux.HasRange())
+    {
+        lo = flux.shape_lo;
+        hi = flux.shape_hi;
+    } else
+    {
+        lo = h->GetXaxis()->GetXmin();
+        hi = h->GetXaxis()->GetXmax();
+    }
+}
+
+void CXFlux::FitRange(TH1 *h, const CXRunFlux &flux, double &lo, double &hi)
+{
+    if (flux.HasFitRange())
+    {
+        lo = flux.fit_lo;
+        hi = flux.fit_hi;
+    } else
+        ShapeRange(h, flux, lo, hi);
+}
+
+bool CXFlux::FitShape(TH1 *h, double lo, double hi, const CXFluxCalibration::FitSettings &settings, CXShapeFit &fit,
+                      string &error, shared_ptr<CXBayesianFitter> *sampler_out)
+{
+    fit = CXShapeFit();
+    if (sampler_out) sampler_out->reset();
+    if (h == nullptr || h->GetDimension() != 1)
+    {
+        error = "the beam shape must be a 1D histogram";
+        return false;
+    }
+    if (!(hi > lo)) lo = h->GetXaxis()->GetXmin(), hi = h->GetXaxis()->GetXmax();
+    unique_ptr<TH1D> cut(CutShape(h, lo, hi, "cx_shape_fit_data"));
+    if (!cut || cut->GetNbinsX() < 5)
+    {
+        error = "fewer than 5 bins of the beam shape in the range";
+        return false;
+    }
+    // starting values: highest bin, FWHM at half maximum (else the RMS)
+    int imax = cut->GetMaximumBin();
+    double a0 = cut->GetBinContent(imax), mu0 = cut->GetBinCenter(imax);
+    if (!(a0 > 0.))
+    {
+        error = "the beam shape has no positive bin in the range";
+        return false;
+    }
+    double c = 0., w = 0.;
+    string e;
+    double sigma0 = MeasureShape(cut.get(), c, w, e) ? w / 2.3548 : cut->GetRMS();
+    if (!(sigma0 > 0.)) sigma0 = 0.1 * (hi - lo);
+    TF1 f("cx_shape_fit", CXShapeFit::Formula(), lo, hi, TF1::EAddToList::kNo);
+    f.SetParNames("A", "mu", "sigma", "k");
+    f.SetParameters(a0, mu0, sigma0, 1.5);
+    f.SetParLimits(0, 0., 10. * a0);
+    f.SetParLimits(1, lo, hi);
+    f.SetParLimits(2, 1e-3 * sigma0, hi - lo);
+    f.SetParLimits(3, 0.05, 20.);
+    // the unfolded shape may have no errors: then equal weights
+    bool has_errors = false;
+    for (int b = 1; b <= cut->GetNbinsX(); b++) has_errors |= cut->GetBinError(b) > 0.;
+    TFitResultPtr r = cut->Fit(&f, has_errors ? "RQ0SN" : "RQ0SNW");
+    if (r.Get() == nullptr || !r->IsValid())
+    {
+        error = "the fit of the beam shape did not converge";
+        return false;
+    }
+    fit.ok            = true;
+    fit.amplitude     = f.GetParameter(0);
+    fit.centroid      = f.GetParameter(1);
+    fit.sigma         = f.GetParameter(2);
+    fit.tail          = f.GetParameter(3);
+    fit.amplitude_err = f.GetParError(0);
+    fit.centroid_err  = f.GetParError(1);
+    fit.sigma_err     = f.GetParError(2);
+    fit.tail_err      = f.GetParError(3);
+    fit.lo            = lo;
+    fit.hi            = hi;
+    fit.chi2          = r->Chi2();
+    fit.ndf           = r->Ndf();
+    fit.cl            = settings.cl;
+    auto model = [](double x, const double *p) {
+        CXShapeFit m;
+        m.amplitude = p[0], m.centroid = p[1], m.sigma = p[2], m.tail = p[3];
+        return m.Eval(x);
+    };
+
+    // ---- Bayesian: MCMC of the posterior (flat priors in the parameter limits, chi2 likelihood on the bin errors,
+    // equal weights without errors), started at the least-squares result with its covariance as the proposal
+    bool bayes = settings.method == "bayesian" && CXBayesianFitter::IsAvailable();
+    if (bayes)
+    {
+        unique_ptr<TH1D> data;
+        TH1 *fitted = cut.get();
+        if (!has_errors) // unit errors (the least-squares fit used equal weights)
+        {
+            data.reset(static_cast<TH1D *>(cut->Clone("cx_shape_fit_unit")));
+            data->SetDirectory(nullptr);
+            for (int b = 1; b <= data->GetNbinsX(); b++) data->SetBinError(b, 1.);
+            fitted = data.get();
+        }
+        auto sampler = make_shared<CXBayesianFitter>();
+        auto &st     = sampler->GetSettings();
+        st.steps     = max(100, settings.steps);
+        st.burn_in   = min(max(0, settings.burn_in), st.steps / 2);
+        st.cl        = settings.cl;
+        st.seed      = 4357;
+        bool run     = sampler->SetupHistogramFit(fitted, &f, {{lo, hi}}, false, false, r.Get());
+        if (run)
+            sampler->SetDiagnosticsGroups({{"Beam shape: centroid and width (keV)", {"mu", "sigma", "FWHM"}},
+                                           {"Beam shape: amplitude and tail", {"A", "k"}}});
+        if (!run || !sampler->Run())
+            error = "MCMC failed (" + sampler->GetError() + "): least-squares result kept";
+        else
+        {
+            // FWHM of the shape, for the MCMC plots (derived quantities need the chain)
+            sampler->AddDerivedQuantity("FWHM", [](const double *p) {
+                CXShapeFit m;
+                m.sigma = p[2], m.tail = p[3];
+                return m.FWHM();
+            });
+            auto m = sampler->GetMeans(), sd = sampler->GetStdDevs();
+            fit.amplitude = m[0], fit.centroid = m[1], fit.sigma = m[2], fit.tail = m[3];
+            fit.amplitude_err = sd[0], fit.centroid_err = sd[1], fit.sigma_err = sd[2], fit.tail_err = sd[3];
+            fit.bayesian   = true;
+            fit.acceptance = sampler->GetAcceptanceRate();
+            // chi2 at the posterior mean
+            double chi2 = 0.;
+            for (int b = 1; b <= fitted->GetNbinsX(); b++)
+            {
+                double e = fitted->GetBinError(b);
+                if (e > 0.) chi2 += pow((fitted->GetBinContent(b) - fit.Eval(fitted->GetBinCenter(b))) / e, 2);
+            }
+            fit.chi2 = chi2;
+            CXBand band = sampler->GetBand(model, lo, hi, 200);
+            fit.band_e  = band.x;
+            fit.band_lo = band.lo;
+            fit.band_hi = band.hi;
+            if (sampler_out) *sampler_out = sampler;
+        }
+    }
+    if (fit.band_e.empty())
+    {
+        // least squares: confidence band from the covariance (linear propagation)
+        f.SetParameters(fit.amplitude, fit.centroid, fit.sigma, fit.tail);
+        CXBand band = CXBayesianFitter::GetBand(*r, &f, lo, hi, 200, settings.cl);
+        fit.band_e  = band.x;
+        fit.band_lo = band.lo;
+        fit.band_hi = band.hi;
+    }
+    return true;
+}
+
+TH1D *CXFlux::UsedShape(TH1 *h, const CXRunFlux &flux, string &error)
+{
+    if (h == nullptr) return nullptr;
+    double lo, hi;
+    ShapeRange(h, flux, lo, hi);
+    if (!flux.UsesFit())
+    {
+        TH1D *c = CutShape(h, lo, hi, kBeamShapeUsed);
+        if (c == nullptr) error = Form("no bin of the beam shape in the range %g-%g keV", lo, hi);
+        return c;
+    }
+    const CXShapeFit &f = flux.shape_fit;
+    if (!f.ok)
+    {
+        error = "the beam shape is to be fitted, but has no fit: Fit it first";
+        return nullptr;
+    }
+    double flo, fhi;
+    FitRange(h, flux, flo, fhi);
+    if (fabs(f.lo - flo) > 1e-6 * max(1., fabs(flo)) || fabs(f.hi - fhi) > 1e-6 * max(1., fabs(fhi)))
+    {
+        error = Form("the beam shape was fitted over %g-%g keV, but the fit range is now %g-%g keV: fit it again",
+                     f.lo, f.hi, flo, fhi);
+        return nullptr;
+    }
+    double width = min((hi - lo) / max(1, h->GetNbinsX()), f.sigma / 10.);
+    int n        = min(5000, max(10, (int)ceil((hi - lo) / width)));
+    auto *u      = new TH1D(kBeamShapeUsed, "Fitted beam shape", n, lo, hi);
+    u->SetDirectory(nullptr);
+    for (int b = 1; b <= n; b++)
+        u->SetBinContent(b, IntegrateFit(f, u->GetXaxis()->GetBinLowEdge(b), u->GetXaxis()->GetBinUpEdge(b)));
+    u->GetXaxis()->SetTitle("Energy (keV)");
+    return u;
+}
+
+TCanvas *CXFlux::DrawShape(TH1 *measured, const CXRunFlux &flux, const string &title, const char *name)
+{
+    if (measured == nullptr) return nullptr;
+    if (auto *old = gROOT->GetListOfCanvases()->FindObject(name)) delete old;
+    auto *c = new TCanvas(name, title.c_str(), 900, 550);
+    c->SetLeftMargin(0.12);
+    c->SetRightMargin(0.04);
+    c->SetTickx();
+    c->SetTicky();
+    auto *h = static_cast<TH1 *>(measured->Clone("cx_beam_shape_drawn"));
+    h->SetDirectory(nullptr);
+    h->SetBit(kCanDelete);
+    h->SetTitle(title.c_str());
+    h->SetStats(false);
+    h->SetLineColor(TColor::GetColor("#0072B2"));
+    h->SetLineWidth(2);
+    h->SetFillStyle(0);
+    h->SetMarkerStyle(1);
+    h->GetXaxis()->SetTitle("Energy (keV)");
+    h->GetYaxis()->SetTitle("Intensity (arb.)");
+    h->GetYaxis()->SetTitleOffset(1.3);
+    // shown: the shape's range (and the fit range) with a margin of 10 %
+    {
+        double lo, hi;
+        ShapeRange(measured, flux, lo, hi);
+        if (flux.shape_fit.ok) lo = min(lo, flux.shape_fit.lo), hi = max(hi, flux.shape_fit.hi);
+        double m = 0.1 * (hi - lo);
+        h->GetXaxis()->SetRangeUser(max(lo - m, h->GetXaxis()->GetXmin()), min(hi + m, h->GetXaxis()->GetXmax()));
+    }
+    double ymax = h->GetMaximum(); // in the range shown
+    h->SetMaximum(1.35 * ymax);
+    h->Draw("hist");
+    // legend on the side of the peak with the most room
+    const int first = h->GetXaxis()->GetFirst(), last = h->GetXaxis()->GetLast();
+    int imax        = first;
+    for (int b = first; b <= last; b++)
+        if (h->GetBinContent(b) > h->GetBinContent(imax)) imax = b;
+    const bool peak_right = imax - first > last - imax;
+    auto *leg = peak_right ? new TLegend(0.13, 0.45, 0.40, 0.89) : new TLegend(0.68, 0.45, 0.95, 0.89);
+    leg->SetBorderSize(0);
+    leg->SetFillStyle(1001);
+    leg->SetFillColor(kWhite);
+    leg->SetTextFont(42);
+    leg->SetTextSize(0.03);
+    leg->SetBit(kCanDelete);
+    leg->AddEntry(h, "Measured beam shape", "l");
+    const CXShapeFit &f = flux.shape_fit;
+    if (f.ok && f.band_e.size() > 1)
+    {
+        // band: a light tint of the fit colour (X11 has no transparency), drawn below the histogram line
+        const size_t nb = f.band_e.size();
+        auto *band      = new TGraph(2 * (int)nb);
+        for (size_t k = 0; k < nb; k++)
+        {
+            band->SetPoint((int)k, f.band_e[k], f.band_hi[k]);
+            band->SetPoint((int)(2 * nb - 1 - k), f.band_e[k], f.band_lo[k]);
+        }
+        band->SetFillColor(TColor::GetColor("#f5cfb3"));
+        band->SetLineWidth(0);
+        band->SetBit(kCanDelete);
+        band->Draw("F");
+        h->Draw("hist same");
+        leg->AddEntry(band, Form("%.0f %% %s band", 100. * f.cl, f.bayesian ? "credible" : "confidence"), "f");
+    }
+    double lo, hi;
+    ShapeRange(measured, flux, lo, hi);
+    if (flux.HasRange())
+    {
+        TLine *first = nullptr;
+        for (double x : {lo, hi})
+        {
+            auto *l = new TLine(x, 0., x, 1.1 * ymax);
+            l->SetLineStyle(2);
+            l->SetLineColor(kGray + 2);
+            l->SetBit(kCanDelete);
+            l->Draw();
+            if (!first) first = l;
+        }
+        leg->AddEntry(first, Form("Range %g-%g keV", lo, hi), "l");
+    }
+    if (f.ok && (f.lo != lo || f.hi != hi))
+    {
+        TLine *first = nullptr;
+        for (double x : {f.lo, f.hi})
+        {
+            auto *l = new TLine(x, 0., x, 1.1 * ymax);
+            l->SetLineStyle(3);
+            l->SetLineColor(TColor::GetColor("#D55E00"));
+            l->SetBit(kCanDelete);
+            l->Draw();
+            if (!first) first = l;
+        }
+        leg->AddEntry(first, Form("Fit range %g-%g keV", f.lo, f.hi), "l");
+    }
+    if (f.ok)
+    {
+        auto *tf = new TF1("cx_beam_shape_fit_drawn", CXShapeFit::Formula(), f.lo, f.hi);
+        tf->SetParameters(f.amplitude, f.centroid, f.sigma, f.tail);
+        tf->SetNpx(1000);
+        tf->SetLineColor(TColor::GetColor("#D55E00"));
+        tf->SetLineWidth(2);
+        tf->SetLineStyle(flux.UsesFit() ? 1 : 7);
+        tf->SetBit(kCanDelete);
+        tf->Draw("same");
+        leg->AddEntry(tf, Form("%s fit (%s)", f.bayesian ? "Bayesian" : "Least-squares", flux.UsesFit() ? "used" : "not used"), "l");
+        leg->AddEntry((TObject *)nullptr,
+                      Form("#mu = %.2f #pm %.2f keV", f.centroid, f.centroid_err), "");
+        leg->AddEntry((TObject *)nullptr, Form("#sigma = %.2f #pm %.2f keV", f.sigma, f.sigma_err), "");
+        leg->AddEntry((TObject *)nullptr, Form("k = %.3f #pm %.3f, FWHM %.1f keV", f.tail, f.tail_err, f.FWHM()), "");
+        leg->AddEntry((TObject *)nullptr, Form("#chi^{2}/ndf = %.4g/%d", f.chi2, f.ndf), "");
+    }
+    leg->Draw();
+    c->Modified();
+    c->Update();
+    return c;
+}
+
 TH1D *CXFlux::MakeGammaPerKeV(TH1 *shape, double n_gamma, const char *name)
 {
     if (shape == nullptr) return nullptr;
@@ -968,7 +1345,7 @@ TH1D *CXFlux::MakeGammaPerKeV(TH1 *shape, double n_gamma, const char *name)
     return g;
 }
 
-bool CXFlux::WriteRunObjects(const string &file, const vector<TH1 *> &objects, string &error)
+bool CXFlux::WriteRunObjects(const string &file, const vector<TObject *> &objects, string &error)
 {
     TDirectory *sav = gDirectory;
     unique_ptr<TFile> f(TFile::Open(file.c_str(), "UPDATE"));
@@ -986,7 +1363,7 @@ bool CXFlux::WriteRunObjects(const string &file, const vector<TH1 *> &objects, s
         error = "cannot create " + file + ":" + kDirectory;
         return false;
     }
-    for (TH1 *o : objects)
+    for (TObject *o : objects)
         if (o) d->WriteTObject(o, o->GetName(), "WriteDelete"); // replaces only the older cycles of this name in flux/
     f->Close();
     gDirectory = sav;
@@ -1042,12 +1419,15 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
     unique_ptr<TH1> shape;
     if (flux.HasShape())
     {
-        shape.reset(ReadRunObject(flux.run_file, kBeamShape));
-        if (!shape)
+        unique_ptr<TH1> measured(ReadRunObject(flux.run_file, kBeamShape));
+        if (!measured)
         {
             error = "cannot read " + flux.run_file + ":" + kDirectory + "/" + kBeamShape;
             return false;
         }
+        // the part used: the bins in the range, or the fit
+        shape.reset(UsedShape(measured.get(), flux, error));
+        if (!shape) return false;
         if (!MeasureShape(shape.get(), flux.shape_centroid, flux.shape_fwhm, error)) return false;
     } else
     {
@@ -1058,7 +1438,7 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
             error = "no beam shape, and the run has no FWHM for a Gaussian one";
             return false;
         }
-        shape.reset(GaussianShape(beam_energy, fwhm, kBeamShape));
+        shape.reset(GaussianShape(beam_energy, fwhm, kBeamShapeUsed));
         flux.shape_centroid = beam_energy;
         flux.shape_fwhm     = fwhm;
         flux.shape_assumed  = true;
@@ -1218,7 +1598,22 @@ bool CXFlux::Compute(CXRunFlux &flux, const CXFluxCalibration &cal, double beam_
         return unique_ptr<TH1D>(g);
     };
     auto total = spectrum(kGammaPerKeV, 1., "Gammas/keV");
-    vector<TH1 *> objects = {total.get()};
+    vector<TObject *> objects = {total.get()};
+    unique_ptr<TF1> fit_function;
+    if (!flux.shape_assumed)
+    {
+        objects.push_back(shape.get()); // flux/beam_shape_used
+        if (flux.UsesFit())
+        {
+            const CXShapeFit &sf = flux.shape_fit;
+            fit_function = make_unique<TF1>(kBeamShapeFit, CXShapeFit::Formula(), sf.lo, sf.hi);
+            fit_function->SetParNames("A", "mu", "sigma", "k");
+            fit_function->SetParameters(sf.amplitude, sf.centroid, sf.sigma, sf.tail);
+            fit_function->SetParErrors(vector<double>{sf.amplitude_err, sf.centroid_err, sf.sigma_err, sf.tail_err}.data());
+            fit_function->SetTitle("Beam shape fit: Gaussian with a low-energy exponential tail");
+            objects.push_back(fit_function.get());
+        }
+    }
     unique_ptr<TH1D> per_s;
     if (flux.run_time > 0.)
     {
@@ -1401,8 +1796,23 @@ string CXFlux::Summary(const CXRunFlux &f, const string &monitor, const string &
     if (f.live_fraction_err > 0.) s << Form(" +- %.2g", f.live_fraction_err);
     s << "\nBeam shape: ";
     if (f.HasShape())
+    {
         s << f.shape_hist << " of " << gSystem->BaseName(f.shape_file.c_str()) << ", stored in "
           << gSystem->BaseName(f.run_file.c_str()) << ":" << kDirectory << "/" << kBeamShape;
+        if (!f.shape_err_hist.empty()) s << "\nShape bin errors: from " << f.shape_err_hist;
+        s << (f.HasRange() ? Form("\nShape range: %g-%g keV", f.shape_lo, f.shape_hi) : "\nShape range: the whole histogram");
+        s << (f.HasFitRange() ? Form("\nFit range: %g-%g keV", f.fit_lo, f.fit_hi) : "\nFit range: the shape's range");
+        s << "\nShape used: " << (f.UsesFit() ? "its fit (Gaussian with a low-energy tail)" : "the histogram");
+        const CXShapeFit &sf = f.shape_fit;
+        if (sf.ok)
+        {
+            s << Form("\nShape fit (%g-%g keV, %s): mu %.2f +- %.2f keV, sigma %.2f +- %.2f keV, tail k %.3f +- %.3f, "
+                      "FWHM %.2f keV, chi2/ndf %.4g/%d",
+                      sf.lo, sf.hi, sf.bayesian ? "Bayesian: posterior mean +- sd" : "least squares", sf.centroid,
+                      sf.centroid_err, sf.sigma, sf.sigma_err, sf.tail, sf.tail_err, sf.FWHM(), sf.chi2, sf.ndf);
+            if (sf.bayesian) s << Form(", MCMC acceptance %.0f %%", 100. * sf.acceptance);
+        }
+    }
     else
         s << "none (a Gaussian of the run's FWHM is used)";
     s << "\n";
@@ -1431,7 +1841,8 @@ string CXFlux::Summary(const CXRunFlux &f, const string &monitor, const string &
         if (f.shape_assumed)
             s << Form("Beam shape: Gaussian, centroid %.1f keV, FWHM %.1f keV (assumed)\n", f.shape_centroid, f.shape_fwhm);
         else
-            s << Form("Beam shape: centroid %.1f keV, FWHM %.1f keV (measured)\n", f.shape_centroid, f.shape_fwhm);
+            s << Form("Beam shape: centroid %.1f keV, FWHM %.1f keV (%s)\n", f.shape_centroid, f.shape_fwhm,
+                      f.UsesFit() ? "of the fit" : "measured");
         if (!f.computed_at.empty()) s << "Computed " << f.computed_at << "\n";
     } else
         s << "Flux: not computed\n";

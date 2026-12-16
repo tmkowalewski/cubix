@@ -3157,7 +3157,7 @@ void CXSuiteManager::ToggleFluxOverlay(TVirtualPad *pad, TH1 *hist, int run_id)
         return;
     }
     // drawn after the histogram, at a fixed scale in its units (peak = 1.25x its tallest bin in the beam range)
-    auto *overlay = new CXFluxOverlay(g.get(), Form("Beam flux, run %s (#gamma/keV%s)", run->name.c_str(), per_s ? "/s" : ""),
+    auto *overlay = new CXFluxOverlay(g.get(), Form("Beam flux, run %s%s (#gamma/keV%s)", run->name.c_str(), run->flux.UsesFit() ? ", fitted shape" : "", per_s ? "/s" : ""),
                                       TColor::GetColor("#2b8a3e"));
     overlay->SetBit(kCanDelete);
     overlay->PreparePad(pad);

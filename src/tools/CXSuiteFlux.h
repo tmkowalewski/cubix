@@ -53,6 +53,7 @@ class CXBayesianFitter;
 class TH1;
 class TH1D;
 class TCanvas;
+class TObject;
 
 //! Summary of draws from a posterior
 struct CXPosterior
@@ -193,6 +194,30 @@ struct CXFluxCalibration
     CXPosterior EfficiencyPosterior(double e_keV, int n = kTransmissionSamples, double cl = 0.6827) const;
 };
 
+//! Fit of a beam shape: Gaussian with an exponential tail on the low-energy side,
+//!   f(E) = A exp(-t^2/2)            for t = (E - mu)/sigma >= -k
+//!   f(E) = A exp(k^2/2 + k t)       for t < -k
+//! (continuous with its derivative at t = -k; a smaller k starts the tail closer to the centroid and makes it longer)
+struct CXShapeFit
+{
+    bool ok = false;
+    bool bayesian = false;       ///< posterior mean +- sd of an MCMC (else least squares)
+    double acceptance = 0.;      ///< MCMC acceptance rate
+    double cl = 0.6827;          ///< level of the band
+    std::vector<double> band_e, band_lo, band_hi; ///< credible (Bayesian) or confidence band of the fit
+    double amplitude = 0., centroid = 0., sigma = 0., tail = 0.;     ///< A, mu (keV), sigma (keV), k (in sigma)
+    double amplitude_err = 0., centroid_err = 0., sigma_err = 0., tail_err = 0.;
+    double lo = 0., hi = 0.;     ///< fit range (keV): the bins fitted
+    double chi2 = 0.; int ndf = 0;
+    std::string fitted_at;
+
+    double Eval(double e_keV) const;
+    //! FWHM of the fitted function (keV)
+    double FWHM() const;
+    //! The model as a ROOT formula ([0] A, [1] mu, [2] sigma, [3] k)
+    static const char *Formula();
+};
+
 //! Beam flux of one run
 struct CXRunFlux
 {
@@ -213,6 +238,14 @@ struct CXRunFlux
     std::string shape_file, shape_hist; ///< where it was taken from (empty: none)
     double shape_energy_unit = 1.;      ///< factor to keV of its x axis (1000 when in MeV)
     std::string run_file;               ///< histogram file of the run holding flux/beam_shape and flux/gamma_per_keV
+    //! what of the measured shape is used: "histogram" (its bins in [shape_lo, shape_hi]) or "fit" (shape_fit,
+    //! evaluated over its fitted range). Used for the gammas, the gammas per keV (and the overlay) and the FWHM check
+    std::string shape_use = "histogram";
+    double shape_lo = 0., shape_hi = 0.; ///< energy range of the beam shape (keV); both 0: the whole histogram
+    double fit_lo = 0., fit_hi = 0.;     ///< fit range (keV); both 0: the shape's range
+    std::string shape_err_hist;          ///< histogram of shape_file giving the bin errors (empty: its own errors)
+    CXFluxCalibration::FitSettings shape_fit_settings; ///< method of the fit of the shape
+    CXShapeFit shape_fit;                ///< the last fit of the measured shape
 
     // ---- results
     bool computed = false;
@@ -237,6 +270,10 @@ struct CXRunFlux
 
     //! A measured beam shape was chosen (stored as flux/beam_shape of run_file)
     bool HasShape() const { return !shape_hist.empty(); }
+    //! A range is set
+    bool HasRange() const { return shape_hi > shape_lo && (shape_lo != 0. || shape_hi != 0.); }
+    bool UsesFit() const { return HasShape() && shape_use == "fit"; }
+    bool HasFitRange() const { return fit_hi > fit_lo && (fit_lo != 0. || fit_hi != 0.); }
 };
 
 namespace CXFlux
@@ -244,6 +281,8 @@ namespace CXFlux
 //! Folder of the run file holding the flux objects, and their names
 extern const char *kDirectory;      ///< "flux"
 extern const char *kBeamShape;      ///< "beam_shape"
+extern const char *kBeamShapeFit;   ///< "beam_shape_fit": TF1 of the fit (when the fit is used)
+extern const char *kBeamShapeUsed;  ///< "beam_shape_used": the shape the gammas per keV follow (range cut or fit)
 extern const char *kGammaPerKeV;    ///< "gamma_per_keV": gammas at the target per keV during the run
 extern const char *kGammaPerKeVs;   ///< "gamma_per_keV_s": the same per second (flux)
 //! Posterior draws of a flux computation
@@ -267,12 +306,28 @@ TH1D *CopyShape(TH1 *h, double energy_unit, const char *name);
 //! Gaussian beam shape (bin contents = probability of each bin), owned by the caller
 TH1D *GaussianShape(double centroid, double fwhm, const char *name);
 
+//! Energy range of the beam shape (the one set, else the whole histogram) and the fit range (the one set,
+//! else the shape's range)
+void ShapeRange(TH1 *measured, const CXRunFlux &flux, double &lo, double &hi);
+void FitRange(TH1 *measured, const CXRunFlux &flux, double &lo, double &hi);
+//! Fits a beam shape (keV axis) over [lo, hi] with the model of CXShapeFit: least squares on the bin errors
+//! (equal weights when the histogram has none), then, with the Bayesian method, MCMC of the posterior (flat
+//! priors, chi2 likelihood) started there. sampler (optional) receives the MCMC sampler (nullptr if none)
+bool FitShape(TH1 *shape, double lo, double hi, const CXFluxCalibration::FitSettings &settings, CXShapeFit &fit,
+              std::string &error, std::shared_ptr<CXBayesianFitter> *sampler = nullptr);
+//! The beam shape actually used, owned by the caller: the measured shape's bins whose centres are in the range,
+//! or the fit (fitted over the fit range) evaluated over the shape's range (bins of at most sigma/10, contents =
+//! integral of the fit over the bin)
+TH1D *UsedShape(TH1 *measured, const CXRunFlux &flux, std::string &error);
+//! Plot of a beam shape with its range and fit (if any). New canvas
+TCanvas *DrawShape(TH1 *measured, const CXRunFlux &flux, const std::string &title, const char *name = "cx_beam_shape");
+
 //! Gammas per keV: the shape scaled to an integral of n_gamma, divided by the bin widths; owned by the caller
 TH1D *MakeGammaPerKeV(TH1 *shape, double n_gamma, const char *name);
 
 //! Writes objects into <file>:flux/ (created if needed), replacing only the objects of the same name in flux/.
 //! Nothing else of the file is changed
-bool WriteRunObjects(const std::string &file, const std::vector<TH1 *> &objects, std::string &error);
+bool WriteRunObjects(const std::string &file, const std::vector<TObject *> &objects, std::string &error);
 //! Reads flux/<name> of a file (owned by the caller, detached from the file); nullptr if missing
 TH1 *ReadRunObject(const std::string &file, const std::string &name);
 

@@ -153,6 +153,36 @@ namespace
                     {"shape_hist", f.shape_hist},
                     {"shape_energy_unit_keV", f.shape_energy_unit},
                     {"run_file", f.run_file},
+                    {"shape_use", f.shape_use},
+                    {"shape_lo_keV", f.shape_lo},
+                    {"shape_hi_keV", f.shape_hi},
+                    {"fit_lo_keV", f.fit_lo},
+                    {"fit_hi_keV", f.fit_hi},
+                    {"shape_err_hist", f.shape_err_hist},
+                    {"shape_fit_method", json{{"method", f.shape_fit_settings.method},
+                                              {"steps", f.shape_fit_settings.steps},
+                                              {"burn_in", f.shape_fit_settings.burn_in},
+                                              {"cl", f.shape_fit_settings.cl}}},
+                    {"shape_fit", json{{"ok", f.shape_fit.ok},
+                                       {"amplitude", f.shape_fit.amplitude},
+                                       {"amplitude_err", f.shape_fit.amplitude_err},
+                                       {"centroid_keV", f.shape_fit.centroid},
+                                       {"centroid_err_keV", f.shape_fit.centroid_err},
+                                       {"sigma_keV", f.shape_fit.sigma},
+                                       {"sigma_err_keV", f.shape_fit.sigma_err},
+                                       {"tail_k", f.shape_fit.tail},
+                                       {"tail_k_err", f.shape_fit.tail_err},
+                                       {"lo_keV", f.shape_fit.lo},
+                                       {"hi_keV", f.shape_fit.hi},
+                                       {"chi2", f.shape_fit.chi2},
+                                       {"ndf", f.shape_fit.ndf},
+                                       {"bayesian", f.shape_fit.bayesian},
+                                       {"acceptance", f.shape_fit.acceptance},
+                                       {"band_cl", f.shape_fit.cl},
+                                       {"band_keV", f.shape_fit.band_e},
+                                       {"band_lo", f.shape_fit.band_lo},
+                                       {"band_hi", f.shape_fit.band_hi},
+                                       {"fitted_at", f.shape_fit.fitted_at}}},
                     {"computed", f.computed},
                     {"conversion", f.conversion},
                     {"conversion_err", f.conversion_err},
@@ -201,6 +231,46 @@ namespace
         f.shape_hist        = j.value("shape_hist", string());
         f.shape_energy_unit = j.value("shape_energy_unit_keV", 1.);
         f.run_file          = j.value("run_file", string());
+        f.shape_use         = j.value("shape_use", f.shape_use);
+        f.shape_lo          = j.value("shape_lo_keV", 0.);
+        f.shape_hi          = j.value("shape_hi_keV", 0.);
+        f.fit_lo            = j.value("fit_lo_keV", 0.);
+        f.fit_hi            = j.value("fit_hi_keV", 0.);
+        f.shape_err_hist    = j.value("shape_err_hist", string());
+        if (j.contains("shape_fit_method") && j["shape_fit_method"].is_object())
+        {
+            const json &m = j["shape_fit_method"];
+            auto &st      = f.shape_fit_settings;
+            st.method     = m.value("method", st.method);
+            st.steps      = m.value("steps", st.steps);
+            st.burn_in    = m.value("burn_in", st.burn_in);
+            st.cl         = m.value("cl", st.cl);
+        }
+        if (j.contains("shape_fit") && j["shape_fit"].is_object())
+        {
+            const json &sf = j["shape_fit"];
+            CXShapeFit &t  = f.shape_fit;
+            t.ok            = sf.value("ok", false);
+            t.amplitude     = sf.value("amplitude", 0.);
+            t.amplitude_err = sf.value("amplitude_err", 0.);
+            t.centroid      = sf.value("centroid_keV", 0.);
+            t.centroid_err  = sf.value("centroid_err_keV", 0.);
+            t.sigma         = sf.value("sigma_keV", 0.);
+            t.sigma_err     = sf.value("sigma_err_keV", 0.);
+            t.tail          = sf.value("tail_k", 0.);
+            t.tail_err      = sf.value("tail_k_err", 0.);
+            t.lo            = sf.value("lo_keV", 0.);
+            t.hi            = sf.value("hi_keV", 0.);
+            t.chi2          = sf.value("chi2", 0.);
+            t.ndf           = sf.value("ndf", 0);
+            t.fitted_at     = sf.value("fitted_at", string());
+            t.bayesian      = sf.value("bayesian", false);
+            t.acceptance    = sf.value("acceptance", 0.);
+            t.cl            = sf.value("band_cl", 0.6827);
+            t.band_e        = sf.value("band_keV", vector<double>());
+            t.band_lo       = sf.value("band_lo", vector<double>());
+            t.band_hi       = sf.value("band_hi", vector<double>());
+        }
         f.computed          = j.value("computed", false);
         f.conversion        = j.value("conversion", 0.);
         f.conversion_err    = j.value("conversion_err", 0.);

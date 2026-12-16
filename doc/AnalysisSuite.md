@@ -500,15 +500,38 @@ Right-click a run and choose **Beam flux…**.
 | Monitor counts and error | Typed in, or **From histogram…**. For a 1D histogram, every bin is summed. For a 2D histogram (Y = channel, X = ADC or energy), the chosen channel's Y bin is summed over all of X. |
 | Run time t (s) | Read automatically from `run_info/run_time` of the run file: written by CALib, it is the summed wall-clock time without pauses, not live time. **From run_info** reads it again, and you can type it in when the file has none. cubix says so when only some sub-runs had times. Without a run time, only N_γ is computed, not the flux. |
 | Live fraction f_L and error | Typed in; default 1, must be in ]0, 1]. |
-| Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. **None (Gaussian)**: no measured shape, so a Gaussian with the run's FWHM, centred on the beam energy, is used. If the run has no FWHM, the default FWHM from the settings is used, with a warning. |
+| Beam shape | **Choose…**: a 1D histogram from any ROOT file, with its energy unit (keV or MeV) and where its bin errors come from: its own errors, or the contents of another histogram of the same file with the same bins (for a Horst top-down unfolding, e.g. `topdown_total_uncertainty` for `topdown_spectrum_reconstructed`). It is copied into the run file as `flux/beam_shape`, with the x axis in keV. **None (Gaussian)**: no measured shape, so a Gaussian with the run's FWHM, centred on the beam energy, is used. If the run has no FWHM, the default FWHM from the settings is used, with a warning. |
+| Fit range (keV), Method | The bins fitted (empty: the shape's range) and the fitting method, as for the flux calibration: least squares, or Bayesian (least squares, then MCMC; MCMC steps, burn-in, band level). |
+| Use, Range (keV) | What of the measured shape is used. **the histogram in the range**: only its bins whose centres lie in the range. **its fit**: the fit described below, evaluated over its range. Leave both ends of the range empty to use the whole histogram. Ignored with the Gaussian. |
+
+### Range and fit of the beam shape
+
+An unfolded beam shape can have a flat pedestal or noisy tails far from the beam. A **Range** keeps only the part you trust. Everything is then built from the shape that is used:
+
+- N_γ;
+- `flux/gamma_per_keV` and the overlay, which cover only the range;
+- the centroid and the FWHM check.
+
+N_γ is fixed by the MOLLY counts, so the range changes how those γ rays are spread over energy, not their number. The efficiency and transmission averages can still shift slightly.
+
+**Fit** fits the shape over the **fit range** (by default the shape's range) with a Gaussian that has an exponential tail on its low-energy side (the unfolding tail):
+
+- f(E) = A·exp(−t²/2) for t = (E − μ)/σ ≥ −k;
+- f(E) = A·exp(k²/2 + k·t) for t < −k.
+
+The two pieces join smoothly at t = −k. A smaller k starts the tail closer to the centroid and makes it longer. The fit is least squares on the bin errors, with equal weights if the histogram has none. With the **Bayesian** method (the default), an MCMC of the posterior follows (flat priors within the parameter limits, χ² likelihood on the bin errors), started at the least-squares result with its covariance as the proposal. The values are then posterior means ± standard deviations, and **Show MCMC plots** shows the chains and posteriors of μ, σ, the FWHM, A and k. The plot shows the shape, its range, the fit range, the fit and its band (credible band for Bayesian, confidence band for least squares). It zooms to the ranges, and the legend goes on the side of the peak with more room. The fit is kept in the suite (μ, σ, k and their errors, χ²/ndf, method, band). **Draw shape** draws the same plot without fitting.
+
+**Look at χ²/ndf.** An unfolded shape is not exactly this model; its bins are also correlated, and their errors may not be the real ones. When χ²/ndf is far above 1, the parameter errors are too small, and the fit misplaces part of the beam. Then use the histogram in the range instead, or choose a narrower fit range.
+
+With **Use: its fit**, the shape becomes the fit, evaluated over the shape's **range** (not just the fit range) and integrated over fine bins (at most σ/10), so N_γ, the γ/keV spectrum and the overlay follow the smooth fit. The FWHM check then uses the fit's FWHM. **Compute** refuses to run if the shape has no fit, or if the fit range changed since the fit: press **Fit** again. Choosing another shape discards the fit. When the fit is used, the overlay's label says "fitted shape".
 
 **Compute** calculates the flux and writes `flux/gamma_per_keV` (γ at the target per keV, over the whole run) and, when the run time is known, `flux/gamma_per_keV_s` (per keV and second). **Plot flux** draws the per-second spectrum (or the per-run one without a run time), with Φ. **OK** stores the inputs and results in the suite.
 
 **Run times are filled in automatically.** When a suite is opened, every run without a run time gets it from `run_info` of its histogram file (its flux file, else its first file). The same happens when you add a run or save a fit from a new file. Runs whose file has no `run_info` keep 0 until you type the time in **Beam flux…**.
 
-**Your run files are never changed, apart from the `flux/` folder.** cubix adds that folder and replaces only `flux/beam_shape`, `flux/gamma_per_keV` and `flux/gamma_per_keV_s` inside it. Nothing else in the file is modified.
+**Your run files are never changed, apart from the `flux/` folder.** cubix adds that folder and replaces only `flux/beam_shape`, `flux/beam_shape_used`, `flux/beam_shape_fit`, `flux/gamma_per_keV` and `flux/gamma_per_keV_s` inside it. `beam_shape_used` is the shape the γ/keV follow (the range cut, or the binned fit). `beam_shape_fit` is the fit as a TF1 (parameters A, mu, sigma, k), written when the fit is used. Nothing else in the file is modified.
 
-**FWHM check.** cubix measures the beam shape's FWHM directly from the histogram, without fitting a function:
+**FWHM check.** Unless the fit is used, cubix measures the FWHM of the shape used directly from the histogram, without fitting a function:
 
 - the peak height comes from a parabola through the 5 bins around the maximum;
 - the two half-maximum crossings are interpolated linearly;
@@ -644,13 +667,13 @@ MySuite/
 └── fits.root      snapshot of each fit: obs<ID>_hist, obs<ID>_fit, obs<ID>_bkg, obs<ID>_peak
 ```
 
-The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `gamma_per_keV` and `gamma_per_keV_s` (see [§12](#12-beam-flux)).
+The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `beam_shape_used`, `gamma_per_keV`, `gamma_per_keV_s` and, when the fit is used, `beam_shape_fit` (see [§12](#12-beam-flux)).
 
 - `suite.json` is human-readable and written atomically: a temporary file is renamed over the old one, so a crash cannot leave a half-written file.
 - The mass is stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading).
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the lines, with their `nucleus` (empty for a background/contaminant line) and `shown` flag. Each fit has a `peak_type` and a `known_line` id (−1 for none).
-- `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s` and `live_fraction`) and results (including `n_gamma_at_target` and `rate_per_s`).
+- `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
@@ -663,7 +686,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
-- The flux posterior includes the errors of C(E), the monitor counts, the efficiency, the transmission and the live fraction. The beam shape and the run time are treated as exact.
+- The flux posterior includes the errors of C(E), the monitor counts, the efficiency, the transmission and the live fraction. The beam shape (measured or fitted) and the run time are treated as exact: the fit's parameter errors are shown but not propagated.
 
 ---
 
