@@ -358,6 +358,7 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
     CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
+    fMarkerGeneration++;
     fENSDFCache.clear();
     // runs without a run time: from run_info of their file (saved with the next change of the suite)
     if (int n = fSuite->FillRunTimes()) gbash_color->InfoMessage(Form("Run time read from run_info for %d run(s)", n));
@@ -465,6 +466,7 @@ void CXSuiteManager::NewSuite()
     CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
+    fMarkerGeneration++;
     fENSDFCache.clear();
     // the ground states take their J^pi from ENSDF
     for (auto &n : fSuite->fNuclei)
@@ -525,6 +527,7 @@ void CXSuiteManager::CloseSuite()
 Bool_t CXSuiteManager::Commit()
 {
     if (fSuite == nullptr) return kFALSE;
+    fMarkerGeneration++;
     fSuite->Recompute();
     string error;
     Bool_t ok = fSuite->Save(error);
@@ -2956,6 +2959,8 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
     pad->Modified();
     pad->Update();
 
+    fPadGeneration[pad] = fMarkerGeneration;
+
     if ((fMarkTransitions->GetState() == kButtonDown || fMarkBranches->GetState() == kButtonDown) && !known_dets)
         gbash_color->WarningMessage(Form("Detectors of '%s' not known in the suite: markers without Doppler correction (cos theta = 0)",
                                          h->GetName()));
@@ -3054,6 +3059,30 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
         }
     }
     return n;
+}
+
+void CXSuiteManager::RefreshStaleMarkers(TVirtualPad *pad)
+{
+    if (fSuite == nullptr || fMainWindow == nullptr || pad == nullptr) return;
+    // the pad and its sub-pads
+    vector<TVirtualPad *> pads = {pad};
+    for (size_t i = 0; i < pads.size(); i++)
+    {
+        TIter next(pads[i]->GetListOfPrimitives());
+        while (TObject *o = next())
+            if (o->InheritsFrom(TVirtualPad::Class())) pads.push_back(static_cast<TVirtualPad *>(o));
+    }
+    for (auto *p : pads)
+    {
+        bool has = false;
+        TIter next(p->GetListOfPrimitives());
+        while (TObject *o = next())
+            if (o->InheritsFrom(CXSuiteMarker::Class())) has = true;
+        if (!has) continue;
+        auto it = fPadGeneration.find(p);
+        if (it != fPadGeneration.end() && it->second == fMarkerGeneration) continue;
+        DrawMarkersOnPad(p);
+    }
 }
 
 void CXSuiteManager::RedrawMarkers()

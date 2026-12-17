@@ -130,6 +130,8 @@ class CXSuiteManager : public TGVerticalFrame
     TH2 *fCoverageHist = nullptr;
 
     std::map<std::string, std::vector<CXENSDFLevel>> fENSDFCache; //! adopted levels of each nucleus, once read
+    unsigned long fMarkerGeneration = 0;                 //! bumped at each change of the suite or of the marker options
+    std::map<TVirtualPad *, unsigned long> fPadGeneration; //! generation the markers of each pad were drawn at
 
   public:
     CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UInt_t h);
@@ -166,7 +168,14 @@ class CXSuiteManager : public TGVerticalFrame
     //! candidate decays of the chosen level (or of the levels in the beam window) to the lower levels; returns how many
     int DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const std::vector<std::string> &dets, int run_id);    ///< redraws the markers of the selected pad if it has some (marker options changed)
     void FillBranchLevels(); ///< levels of the branch combo
-    void BranchOptionChanged() { RedrawMarkers(); }
+    void BranchOptionChanged()
+    {
+        fMarkerGeneration++; // the markers of the other pads are out of date too
+        RedrawMarkers();
+    }
+    //! Redraws the markers of the pads of a canvas (or of one pad) that have markers drawn before the last change of
+    //! the suite or of the marker options: called when a canvas tab or a pad gets the focus
+    void RefreshStaleMarkers(TVirtualPad *pad);
     //! Called after a histogram is drawn: draws the markers when the automatic mode is on
     void AutoMarkers(TVirtualPad *pad);
     //! A marker was clicked: fits its peak (deferred, the marker is still handling the event)
