@@ -1,7 +1,8 @@
 /********************************************************************************
  *   Analysis suite: a project that collects the peak fits of an NRF analysis   *
  *   (several beam-energy runs, several detectors) and attaches them to the     *
- *   transitions of a level scheme.                                             *
+ *   transitions of the level schemes of its nuclei (70Ge, 16O, 11B...).        *
+ *   A nucleus is seen in a run when its isotope is in the run's target.        *
  *                                                                              *
  *   Storage: <directory>/suite.json (human readable) and                       *
  *            <directory>/fits.root  (snapshot of every saved fit)              *
@@ -15,6 +16,7 @@
 #ifndef CXAnalysisSuite_H
 #define CXAnalysisSuite_H
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -120,9 +122,18 @@ struct CXSuiteDetector
     std::string notes;
 };
 
+/// A nucleus of the suite: it has its own level scheme (levels, transitions)
+struct CXSuiteNucleus
+{
+    std::string name;  ///< "70Ge"
+    double mass = 0.;  ///< nuclear rest energy (keV)
+    std::string notes;
+};
+
 struct CXSuiteLevel
 {
     int id = -1;
+    std::string nucleus; ///< nucleus of the level ("70Ge"); its transitions belong to it too
     double energy = 0., energy_err = 0.; ///< current value (manual, or computed from a transition)
     std::string energy_mode = "manual";  ///< "manual" or "transition"
     int energy_transition_id = -1;       ///< used when energy_mode == "transition"
@@ -157,20 +168,20 @@ struct CXSuiteTransition
     bool has_energy = false;
 };
 
-/// A gamma line that is not a transition of the suite nucleus. Without a nucleus it is a background/contaminant line
-/// (room background, contamination, calibration source), possible in every run; with one ("11B") it is a line of a
-/// nucleus of the targets, possible only in the runs whose target holds that element.
+/// A background line: a gamma line from outside the targets (room background, calibration source), possible in every
+/// run, at its rest energy. Lines of target nuclei are transitions of those nuclei (format 1 had them as lines with a
+/// nucleus: they are moved to the nucleus's level scheme when the suite is opened, see MigrateTargetLines).
 struct CXSuiteKnownLine
 {
     int id = -1;
     std::string name;                    ///< ex: 40K
     double energy = 0., energy_err = 0.; ///< keV, emitted at rest (no Doppler shift)
-    std::string kind = "background";     ///< "background", "contaminant", "calibration" or "other"
+    std::string kind = "background";     ///< "background", "calibration", "other" (format 1 also: "contaminant")
     std::string notes;
-    std::string nucleus; ///< nucleus of a target emitting the line ("11B"); empty: background/contaminant line
     bool shown = true;   ///< drawn as a spectrum marker
-    /// Target line (nucleus set): level excited by the beam (keV) whose momentum Doppler shifts the line; < 0: the
-    /// line is the ground-state decay of the excited level itself
+    /// Format 1 only, until MigrateTargetLines: nucleus of a target line ("11B") and the level the beam excited (< 0:
+    /// the line is the ground-state decay of the excited level)
+    std::string nucleus;
     double beam_level = -1.;
 };
 
@@ -197,8 +208,7 @@ class CXAnalysisSuite
   public:
     std::string fName;
     std::string fDirectory; ///< folder holding suite.json and fits.root
-    std::string fNucleus;
-    double fMass = 0.;      ///< rest energy of the nucleus (keV)
+    std::vector<CXSuiteNucleus> fNuclei;
     std::string fCreated;
     std::string fNotes;
 
@@ -213,14 +223,18 @@ class CXAnalysisSuite
     CXFluxCalibration fFluxCalibration; ///< gammas per beam-monitor count as a function of the beam energy
     std::vector<CXSuiteTarget> fTargets;
 
+    int fLoadedFormat = 0;   ///< format version of the file that was opened
+    std::string fBackupFile; ///< copy of an older-format suite.json made when it was opened (empty: none)
+
     int fNextRunId = 0, fNextLevelId = 0, fNextTransitionId = 0, fNextObservationId = 0, fNextKnownLineId = 0, fNextTargetId = 0;
 
   public:
     CXAnalysisSuite() = default;
 
     /// Creates the folder <parent>/<name> and its suite.json; returns nullptr on error
-    static CXAnalysisSuite *Create(const std::string &parent, const std::string &name, const std::string &nucleus,
-                                   double mass, std::string &error);
+    /// nuclei: (name, rest energy keV); each gets its ground state
+    static CXAnalysisSuite *Create(const std::string &parent, const std::string &name,
+                                   const std::vector<std::pair<std::string, double>> &nuclei, std::string &error);
     /// Opens a suite.json file, or a folder containing one; returns nullptr on error
     static CXAnalysisSuite *Open(const std::string &path, std::string &error);
 
@@ -243,12 +257,23 @@ class CXAnalysisSuite
     CXSuiteTransition *GetTransition(int id);
     CXSuiteObservation *GetObservation(int id);
     CXSuiteKnownLine *GetKnownLine(int id);
+    CXSuiteNucleus *GetNucleus(const std::string &name); ///< case insensitive
+    /// "70ge" -> "70Ge"; empty if not an isotope name
+    static std::string NormalizeNucleus(const std::string &name);
+    std::string LevelNucleus(int level_id);
+    std::string TransitionNucleus(int transition_id); ///< nucleus of its initial level
+    /// Levels of a nucleus (all levels for an empty name), by energy
+    std::vector<int> GetLevelsOfNucleus(const std::string &nucleus);
 
     // ---- edition
     CXSuiteRun &AddRun(const std::string &name, double beam_energy);
     CXSuiteTarget &AddTarget(const CXSuiteTarget &target); ///< assigns a new id
     CXSuiteDetector &AddDetector(const std::string &name, double theta, double phi);
-    CXSuiteLevel &AddLevel(double energy, const std::string &jpi = "");
+    /// A nucleus and its ground state (0 keV, jpi); returns the existing one if already there
+    CXSuiteNucleus &AddNucleus(const std::string &name, double mass, const std::string &gs_jpi = "");
+    /// Removes a nucleus and its levels and transitions (their fits become unassigned)
+    void RemoveNucleus(const std::string &name);
+    CXSuiteLevel &AddLevel(const std::string &nucleus, double energy, const std::string &jpi = "");
     CXSuiteTransition &AddTransition(int from, int to);
     CXSuiteObservation &AddObservation(const CXSuiteObservation &obs); ///< assigns a new id
     CXSuiteKnownLine &AddKnownLine(const std::string &name, double energy, double energy_err = 0.,
@@ -259,15 +284,16 @@ class CXAnalysisSuite
     void RemoveRun(int id);          ///< and its observations
     void RemoveTarget(int id);       ///< the runs that used it have no target
     std::vector<int> GetRunsOfTarget(int target_id) const;
-    //! The target holds an isotope of the element of nucleus ("11B": B)
-    static bool TargetHoldsNucleus(const CXSuiteTarget &target, const std::string &nucleus);
-    //! The target of the run holds the element of nucleus. True when the run, its target or the nucleus is not known:
-    //! nothing is filtered out then
+    //! Isotopic percentage of a nucleus ("16O") in a target: its element's composition given in the target, else the
+    //! natural abundance (TkN). 0: not in the target. < 0: the element is natural but TkN cannot tell.
+    static double TargetIsotopePercent(const CXSuiteTarget &target, const std::string &nucleus);
+    //! The isotopes of a target with at least min_percent, with their percentage ("70Ge", 98.38)
+    static std::vector<std::pair<std::string, double>> TargetIsotopes(const CXSuiteTarget &target, double min_percent);
+    //! The nucleus is seen in the run: its isotope is in the run's target. True when the run or its target is not
+    //! known: nothing is filtered out then
     bool RunHoldsNucleus(int run_id, const std::string &nucleus);
-    //! The line can be seen in the run: a background/contaminant line, or a line of a nucleus of the run's target
-    bool LineInRun(const CXSuiteKnownLine &line, int run_id);
-    //! Targets holding the nucleus of a line (none for a background/contaminant line)
-    std::vector<int> TargetsOfLine(const CXSuiteKnownLine &line) const;
+    //! The nuclei of the suite seen in a run (all of them when the run or its target is unknown)
+    std::vector<std::string> NucleiInRun(int run_id);
     void RemoveDetector(const std::string &name);
     void RemoveLevel(int id);        ///< and its transitions (their observations become unassigned)
     void RemoveTransition(int id);   ///< its observations become unassigned
@@ -304,13 +330,21 @@ class CXAnalysisSuite
     bool GetObservationLevelEnergy(const CXSuiteObservation &obs, double &e, double &err);
     /// Expected gamma energy of a transition seen by a detector group
     bool GetExpectedGammaEnergy(const CXSuiteTransition &tr, const std::vector<std::string> &dets, double &eg);
-    /// Expected gamma energy between two level energies (recoil + Doppler for these detectors when enabled)
-    double ExpectedGammaEnergy(double ei, double ef, const std::vector<std::string> &dets);
-    /// Expected energy of a line seen by a detector group: a target line (nucleus set) is emitted by a nucleus the
-    /// beam excited, so it gets the recoil + Doppler shift with the mass of its nucleus; a background line does not
-    double ExpectedLineEnergy(const CXSuiteKnownLine &line, const std::vector<std::string> &dets);
-    /// Nuclear rest energy (keV) of a nucleus ("11B"): the suite's mass for the suite nucleus, else the tkn database
+    /// Expected gamma energy between two level energies of a nucleus (recoil + Doppler for these detectors when enabled)
+    double ExpectedGammaEnergy(const std::string &nucleus, double ei, double ef, const std::vector<std::string> &dets);
+    /// Nuclear rest energy (keV) of a nucleus ("11B"): the suite's value for its nuclei, else the tkn database
     double NucleusMass(const std::string &nucleus);
+
+    // ---- format 1 -> 2
+    /// Lines of target nuclei (format 1) waiting to become transitions of their nucleus
+    bool HasTargetLines() const;
+    /// Moves every line of a target nucleus into the nucleus's level scheme: the pair of ENSDF levels whose gamma
+    /// (at rest) matches the line becomes a transition (levels and nucleus created as needed) and the line's fits move
+    /// to it. A fit whose initial level is outside its run's beam window gets the beam-excited level of that nucleus in
+    /// the window as feeding level when there is exactly one. A line without an ENSDF match stays a background line.
+    /// ensdf: adopted levels of a nucleus. report: one line per migrated or kept line.
+    void MigrateTargetLines(const std::function<std::vector<CXENSDFLevel>(const std::string &)> &ensdf,
+                            std::vector<std::string> &report);
     /// Spin-parity selection rule for a candidate decay: dipole (E1/M1, no 0 -> 0) or E2 (same parity).
     /// Unknown or unparsable J^pi is allowed. Several values ("(1,2)+") are allowed when one of them is.
     static bool DecayAllowed(const std::string &jpi_i, const std::string &jpi_f);
@@ -321,8 +355,8 @@ class CXAnalysisSuite
     void Recompute();
 
     // ---- labels
-    std::string LevelLabel(int level_id);
-    std::string TransitionLabel(int transition_id);
+    std::string LevelLabel(int level_id, bool with_nucleus = false); ///< "1039.51 (2+)", "70Ge 1039.51 (2+)"
+    std::string TransitionLabel(int transition_id);                    ///< "70Ge 1039.51 (2+) -> 0 (0+)"
     std::string RunLabel(int run_id);
     std::string KnownLineLabel(int line_id);       ///< "40K 1460.82"
     std::string ObservationTargetLabel(int obs_id); ///< transition or known line, with the peak type

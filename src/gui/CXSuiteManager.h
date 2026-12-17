@@ -61,7 +61,9 @@ class CXSuiteManager : public TGVerticalFrame
         kTargetItem,
         kFluxFolder,
         kFluxCalibrationItem,
-        kFluxCorrectionsItem
+        kFluxCorrectionsItem,
+        kNucleiFolder,
+        kNucleusItem ///< name: the nucleus; its levels are under it
     };
 
     //! A possible target of a fitted peak: transition or known line, with the peak type that matches best
@@ -76,7 +78,7 @@ class CXSuiteManager : public TGVerticalFrame
     {
         int kind = kSuiteItem;
         int id   = -1;
-        std::string name; ///< detector name
+        std::string name; ///< detector or nucleus name
         std::string Key() const { return std::to_string(kind) + ":" + std::to_string(id) + ":" + name; }
     };
 
@@ -89,6 +91,7 @@ class CXSuiteManager : public TGVerticalFrame
     TGListTree *fTree        = nullptr;
     TGTextView *fDetails     = nullptr;
     TGComboBox *fCoverageRun = nullptr;
+    TGComboBox *fCoverageNucleus = nullptr; ///< 0: all nuclei, else index in fSuite->fNuclei + 1
     TGCheckButton *fMarkTransitions = nullptr;
     TGCheckButton *fMarkEscapes     = nullptr;
     TGCheckButton *fMarkLines       = nullptr;
@@ -126,8 +129,7 @@ class CXSuiteManager : public TGVerticalFrame
     TreeRef fSelected;         //! last selected item
     TH2 *fCoverageHist = nullptr;
 
-    std::string fENSDFNucleus;             //! nucleus of the cached ENSDF levels
-    std::vector<CXENSDFLevel> fENSDFLevels; //! cached adopted levels of the suite nucleus
+    std::map<std::string, std::vector<CXENSDFLevel>> fENSDFCache; //! adopted levels of each nucleus, once read
 
   public:
     CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UInt_t h);
@@ -143,7 +145,8 @@ class CXSuiteManager : public TGVerticalFrame
     void CloseSuite();
     void AddRun();
     void AddDetector();
-    void AddLevel();
+    void AddLevel();   ///< of the nucleus selected in the tree (or any, from the combined ENSDF list)
+    void AddNucleus();
     void AddKnownLine();
     void AddTarget();
     void EditSettings();
@@ -190,6 +193,9 @@ class CXSuiteManager : public TGVerticalFrame
     void UpdateLabels();
     void ShowDetails(const TreeRef &ref);
     void FillCoverageRuns();
+    void FillCoverageNuclei();
+    //! Moves the format-1 target lines of the opened suite into the level schemes of their nuclei (ENSDF)
+    void MigrateTargetLines();
 
     TGListTreeItem *AddTreeItem(TGListTreeItem *parent, const TString &text, const TreeRef &ref,
                                 const std::set<std::string> &open, const char *icon = nullptr);
@@ -210,6 +216,13 @@ class CXSuiteManager : public TGVerticalFrame
     void CreateDetectorSums(int run_id);
     Bool_t EditDetector(const std::string &name, Bool_t is_new);
     Bool_t EditLevel(int level_id);
+    //! Adds a level; nucleus preselected (empty: the first nucleus)
+    void AddLevelTo(const std::string &nucleus);
+    Bool_t EditNucleus(const std::string &name);
+    //! Adds a nucleus (mass from tkn, ground state J^pi from ENSDF); returns its name, empty if invalid or already there
+    std::string AddNucleusNamed(const std::string &name);
+    //! Offers to add the isotopes of a target (>= 1 %) that are not nuclei of the suite yet
+    void OfferTargetNuclei(int target_id);
     Bool_t EditTransition(int transition_id);
     Bool_t AssignObservation(int obs_id);
     Bool_t SetFeedingLevel(int obs_id);
@@ -217,32 +230,32 @@ class CXSuiteManager : public TGVerticalFrame
     Bool_t EditKnownLine(int line_id);
     //! Edits a target (-1: a new one; copy_from >= 0: a new one starting from that target)
     Bool_t EditTarget(int target_id, int copy_from = -1);
-    //! Creates a known line for a peak at energy e (keV, at rest); -1 when cancelled
-    //! New line at energy e (0: to be given); nucleus: of a target ("11B"), empty for a background/contaminant line
-    int NewKnownLineDialog(double e, const std::string &nucleus = "");
+    //! New background line at energy e (keV, at rest; 0: to be given); -1 when cancelled
+    int NewKnownLineDialog(double e);
     //! Asks what to do with fits of the same target, type, run and detectors: kMBYes (replace), kMBNo (keep both), kMBCancel
     Int_t AskDuplicates(const std::vector<int> &duplicates, const TString &what, const TString &yes_text);
     void DrawMarkersOnPad(TVirtualPad *pad);
     void ClearMarkersOnPad(TVirtualPad *pad);
-    //! Creates (or finds) a transition for a peak; -1 when cancelled. initial_level >= 0 preselects the initial level
+    //! Creates (or finds) a transition for a peak; -1 when cancelled. initial_level >= 0 preselects the initial level.
+    //! The levels offered are those of the nuclei seen in run_id (all nuclei when unknown), prefixed by their nucleus.
     int NewTransitionDialog(double eg, const std::vector<std::string> &dets, int initial_level = -1, double final_energy = -1.,
-                            double emax = -1.);
+                            double emax = -1., int run_id = -1);
     Bool_t Confirm(const TString &title, const TString &message);
 
     void WriteSnapshot(int obs_id, CXFit *fit, int peak_index);
 
-    // ---- ENSDF adopted levels of the suite nucleus
-    const std::vector<CXENSDFLevel> &ENSDFLevels();
-    //! true when a suite level is already linked to this ENSDF level
-    bool IsENSDFLinked(const CXENSDFLevel &e, int except_level = -1);
+    // ---- ENSDF adopted levels of a nucleus
+    const std::vector<CXENSDFLevel> &ENSDFLevels(const std::string &nucleus);
+    //! true when a suite level of the nucleus is already linked to this ENSDF level
+    bool IsENSDFLinked(const std::string &nucleus, const CXENSDFLevel &e, int except_level = -1);
     static TString ENSDFLabel(const CXENSDFLevel &e);
-    //! Adds a level with the ENSDF energy, J^pi (unless jpi is given) and the ENSDF link; returns its id
-    int AddENSDFLevel(const CXENSDFLevel &e, const std::string &jpi = "");
+    //! Adds a level of the nucleus with the ENSDF energy, J^pi (unless jpi is given) and the ENSDF link; returns its id
+    int AddENSDFLevel(const std::string &nucleus, const CXENSDFLevel &e, const std::string &jpi = "");
 
     //! Transitions and known lines sorted by the distance between their expected peak position (best peak type) and e
     std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, double emax = -1., int run_id = -1);
     TString SuggestionLabel(const Suggestion &s);
-    std::vector<int> SortedLevels();
+    std::vector<int> SortedLevels(const std::string &nucleus = ""); ///< by nucleus (suite order), then energy
 
   public:
     static TString FormatValue(double value, double error, int default_decimals = 2);

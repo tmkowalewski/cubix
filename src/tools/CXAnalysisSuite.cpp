@@ -41,7 +41,7 @@ using namespace std;
 
 namespace
 {
-    const int kFormatVersion = 1;
+    const int kFormatVersion = 2; // 2: several nuclei, each level has its nucleus; lines are background lines
 
     string ToUpper(string s)
     {
@@ -643,7 +643,7 @@ double CXAnalysisSuite::NuclearMassFromSymbol(const string &nucleus, bool &from_
     return mass;
 }
 
-CXAnalysisSuite *CXAnalysisSuite::Create(const string &parent, const string &name, const string &nucleus, double mass,
+CXAnalysisSuite *CXAnalysisSuite::Create(const string &parent, const string &name, const vector<pair<string, double>> &nuclei,
                                          string &error)
 {
     if (name.empty())
@@ -666,13 +666,10 @@ CXAnalysisSuite *CXAnalysisSuite::Create(const string &parent, const string &nam
     auto *suite       = new CXAnalysisSuite;
     suite->fName      = name;
     suite->fDirectory = dir;
-    suite->fNucleus   = nucleus;
-    suite->fMass      = mass;
     suite->fCreated   = Now();
+    suite->fLoadedFormat = kFormatVersion;
 
-    // the ground state is always there
-    auto &gs = suite->AddLevel(0., "");
-    gs.notes = "ground state";
+    for (auto &n : nuclei) suite->AddNucleus(n.first, n.second); // each with its ground state
     suite->AddCommonBackgroundLines();
 
     if (!suite->Save(error))
@@ -716,10 +713,28 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
         if (dir.EndsWith("/.")) dir.Remove(dir.Length() - 2);
         s->fDirectory = dir.Data();
 
-        s->fName    = j.value("name", string("suite"));
-        s->fNucleus = j.value("nucleus", string());
-        s->fMass    = j.value("mass_keV", 0.);
-        if (s->fMass <= 0.) s->fMass = MassFromU(j.value("mass_u", 0.));
+        s->fName         = j.value("name", string("suite"));
+        s->fLoadedFormat = j.value("format_version", 1);
+        if (j.contains("nuclei"))
+            for (auto &jn : j["nuclei"])
+            {
+                CXSuiteNucleus n;
+                n.name  = jn.value("name", string());
+                n.mass  = jn.value("mass_keV", 0.);
+                if (n.mass <= 0.) n.mass = MassFromU(jn.value("mass_u", 0.));
+                n.notes = jn.value("notes", string());
+                if (!n.name.empty()) s->fNuclei.push_back(n);
+            }
+        else if (!j.value("nucleus", string()).empty())
+        {
+            // format 1: the one nucleus of the suite
+            CXSuiteNucleus n;
+            n.name = NormalizeNucleus(j.value("nucleus", string()));
+            if (n.name.empty()) n.name = j.value("nucleus", string());
+            n.mass = j.value("mass_keV", 0.);
+            if (n.mass <= 0.) n.mass = MassFromU(j.value("mass_u", 0.));
+            s->fNuclei.push_back(n);
+        }
         s->fCreated = j.value("created", string());
         s->fNotes   = j.value("notes", string());
 
@@ -770,6 +785,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
         {
             CXSuiteLevel l;
             l.id                   = jl.value("id", -1);
+            l.nucleus              = jl.value("nucleus", s->fNuclei.empty() ? string() : s->fNuclei.front().name);
             l.energy               = jl.value("energy_keV", 0.);
             l.energy_err           = jl.value("energy_err_keV", 0.);
             l.energy_mode          = jl.value("energy_mode", string("manual"));
@@ -843,6 +859,16 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
     for (auto &k : s->fKnownLines) s->fNextKnownLineId = max(s->fNextKnownLineId, k.id + 1);
     for (auto &t : s->fTargets) s->fNextTargetId = max(s->fNextTargetId, t.id + 1);
 
+    // an older format is converted when saved: keep a copy of the file as it was
+    if (s->fLoadedFormat < kFormatVersion)
+    {
+        string backup = file + Form(".format%d-backup", s->fLoadedFormat);
+        if (gSystem->AccessPathName(backup.c_str()) && gSystem->CopyFile(file.c_str(), backup.c_str(), kFALSE) == 0)
+            s->fBackupFile = backup;
+        else if (!gSystem->AccessPathName(backup.c_str()))
+            s->fBackupFile = backup; // made at an earlier opening
+    }
+
     s->Recompute();
     return s;
 }
@@ -852,9 +878,10 @@ bool CXAnalysisSuite::Save(string &error) const
     json j;
     j["format_version"] = kFormatVersion;
     j["name"]           = fName;
-    j["nucleus"]        = fNucleus;
-    j["mass_keV"]       = fMass;
-    j["mass_u"]         = MassToU(fMass);
+    json nuclei         = json::array();
+    for (auto &n : fNuclei)
+        nuclei.push_back(json{{"name", n.name}, {"mass_keV", n.mass}, {"mass_u", MassToU(n.mass)}, {"notes", n.notes}});
+    j["nuclei"]         = nuclei;
     j["created"]        = fCreated;
     j["modified"]       = Now();
     j["notes"]          = fNotes;
@@ -900,6 +927,7 @@ bool CXAnalysisSuite::Save(string &error) const
     for (auto &l : fLevels)
     {
         json jl{{"id", l.id},
+                {"nucleus", l.nucleus},
                 {"energy_keV", l.energy},
                 {"energy_err_keV", l.energy_err},
                 {"energy_mode", l.energy_mode},
@@ -958,15 +986,21 @@ bool CXAnalysisSuite::Save(string &error) const
 
     json lines = json::array();
     for (auto &k : fKnownLines)
-        lines.push_back(json{{"id", k.id},
-                             {"name", k.name},
-                             {"energy_keV", k.energy},
-                             {"energy_err_keV", k.energy_err},
-                             {"beam_level_keV", k.beam_level},
-                             {"kind", k.kind},
-                             {"notes", k.notes},
-                             {"nucleus", k.nucleus},
-                             {"shown", k.shown}});
+    {
+        json jk{{"id", k.id},
+                {"name", k.name},
+                {"energy_keV", k.energy},
+                {"energy_err_keV", k.energy_err},
+                {"kind", k.kind},
+                {"notes", k.notes},
+                {"shown", k.shown}};
+        if (!k.nucleus.empty()) // a format-1 target line not moved yet (MigrateTargetLines)
+        {
+            jk["nucleus"]        = k.nucleus;
+            jk["beam_level_keV"] = k.beam_level;
+        }
+        lines.push_back(jk);
+    }
     j["known_lines"] = lines;
 
     // write to a temporary file first: a crash while writing never corrupts the suite
@@ -1094,14 +1128,78 @@ CXSuiteDetector &CXAnalysisSuite::AddDetector(const string &name, double theta, 
     return *GetDetector(name);
 }
 
-CXSuiteLevel &CXAnalysisSuite::AddLevel(double energy, const string &jpi)
+CXSuiteLevel &CXAnalysisSuite::AddLevel(const string &nucleus, double energy, const string &jpi)
 {
     CXSuiteLevel l;
-    l.id     = fNextLevelId++;
-    l.energy = energy;
-    l.jpi    = jpi;
+    l.id      = fNextLevelId++;
+    l.nucleus = nucleus;
+    l.energy  = energy;
+    l.jpi     = jpi;
     fLevels.push_back(l);
     return fLevels.back();
+}
+
+string CXAnalysisSuite::NormalizeNucleus(const string &name)
+{
+    string symbol;
+    int A = 0;
+    if (!CXTarget::ParseIsotope(name, symbol, A)) return "";
+    return to_string(A) + symbol;
+}
+
+CXSuiteNucleus *CXAnalysisSuite::GetNucleus(const string &name)
+{
+    string up = ToUpper(name);
+    for (auto &n : fNuclei)
+        if (ToUpper(n.name) == up) return &n;
+    return nullptr;
+}
+
+CXSuiteNucleus &CXAnalysisSuite::AddNucleus(const string &name_in, double mass, const string &gs_jpi)
+{
+    string name = NormalizeNucleus(name_in);
+    if (name.empty()) name = name_in;
+    if (auto *n = GetNucleus(name)) return *n;
+    CXSuiteNucleus n;
+    n.name = name;
+    n.mass = mass;
+    fNuclei.push_back(n);
+    // its ground state is always there
+    bool has_gs = false;
+    for (auto &l : fLevels)
+        if (ToUpper(l.nucleus) == ToUpper(name) && l.energy == 0.) has_gs = true;
+    if (!has_gs) AddLevel(name, 0., gs_jpi).notes = "ground state";
+    return *GetNucleus(name);
+}
+
+void CXAnalysisSuite::RemoveNucleus(const string &name)
+{
+    for (int lid : GetLevelsOfNucleus(name)) RemoveLevel(lid);
+    string up = ToUpper(name);
+    fNuclei.erase(remove_if(fNuclei.begin(), fNuclei.end(), [&up](const CXSuiteNucleus &n) { return ToUpper(n.name) == up; }),
+                  fNuclei.end());
+}
+
+string CXAnalysisSuite::LevelNucleus(int level_id)
+{
+    auto *l = GetLevel(level_id);
+    return l ? l->nucleus : string();
+}
+
+string CXAnalysisSuite::TransitionNucleus(int transition_id)
+{
+    auto *t = GetTransition(transition_id);
+    return t ? LevelNucleus(t->from_level) : string();
+}
+
+vector<int> CXAnalysisSuite::GetLevelsOfNucleus(const string &nucleus)
+{
+    vector<int> v;
+    string up = ToUpper(nucleus);
+    for (auto &l : fLevels)
+        if (nucleus.empty() || ToUpper(l.nucleus) == up) v.push_back(l.id);
+    sort(v.begin(), v.end(), [this](int a, int b) { return GetLevel(a)->energy < GetLevel(b)->energy; });
+    return v;
 }
 
 CXSuiteTransition &CXAnalysisSuite::AddTransition(int from, int to)
@@ -1319,14 +1417,60 @@ vector<int> CXAnalysisSuite::GetRunsOfTarget(int target_id) const
     return v;
 }
 
-bool CXAnalysisSuite::TargetHoldsNucleus(const CXSuiteTarget &target, const string &nucleus)
+namespace
+{
+    //! natural isotopes of an element from TkN, cached once found (the database may still be loading at first)
+    const vector<CXIsotopeData> *NaturalIsotopes(const string &symbol)
+    {
+        static map<string, vector<CXIsotopeData>> cache;
+        auto it = cache.find(symbol);
+        if (it != cache.end()) return &it->second;
+        vector<CXIsotopeData> iso;
+        string error;
+        if (!CXTarget::TkNIsotopes(symbol, iso, error) || iso.empty()) return nullptr;
+        return &(cache[symbol] = iso);
+    }
+} // namespace
+
+double CXAnalysisSuite::TargetIsotopePercent(const CXSuiteTarget &target, const string &nucleus)
 {
     string symbol;
     int A = 0;
-    if (!CXTarget::ParseIsotope(nucleus, symbol, A)) return false;
+    if (!CXTarget::ParseIsotope(nucleus, symbol, A)) return 0.;
     for (auto &el : target.elements)
-        if (CXTarget::NormalizeSymbol(el.symbol) == symbol) return true;
-    return false;
+    {
+        if (CXTarget::NormalizeSymbol(el.symbol) != symbol) continue;
+        if (!el.isotopes.empty())
+        {
+            for (auto &i : el.isotopes)
+                if (i.A == A) return i.percent;
+            return 0.;
+        }
+        // natural composition
+        auto *nat = NaturalIsotopes(symbol);
+        if (nat == nullptr) return -1.;
+        for (auto &i : *nat)
+            if (i.A == A) return i.abundance;
+        return 0.;
+    }
+    return 0.;
+}
+
+vector<pair<string, double>> CXAnalysisSuite::TargetIsotopes(const CXSuiteTarget &target, double min_percent)
+{
+    vector<pair<string, double>> v;
+    for (auto &el : target.elements)
+    {
+        string symbol = CXTarget::NormalizeSymbol(el.symbol);
+        if (!el.isotopes.empty())
+        {
+            for (auto &i : el.isotopes)
+                if (i.percent >= min_percent) v.emplace_back(to_string(i.A) + symbol, i.percent);
+        } else if (auto *nat = NaturalIsotopes(symbol))
+            for (auto &i : *nat)
+                if (i.abundance >= min_percent) v.emplace_back(to_string(i.A) + symbol, i.abundance);
+    }
+    return v;
 }
 
 bool CXAnalysisSuite::RunHoldsNucleus(int run_id, const string &nucleus)
@@ -1335,23 +1479,15 @@ bool CXAnalysisSuite::RunHoldsNucleus(int run_id, const string &nucleus)
     if (r == nullptr || nucleus.empty()) return true;
     auto *t = GetTarget(r->target_id);
     if (t == nullptr || t->elements.empty()) return true;
-    string symbol;
-    int A = 0;
-    if (!CXTarget::ParseIsotope(nucleus, symbol, A)) return true;
-    return TargetHoldsNucleus(*t, nucleus);
+    double p = TargetIsotopePercent(*t, nucleus);
+    return p != 0.; // < 0: natural element, abundances unknown: kept
 }
 
-bool CXAnalysisSuite::LineInRun(const CXSuiteKnownLine &line, int run_id)
+vector<string> CXAnalysisSuite::NucleiInRun(int run_id)
 {
-    return line.nucleus.empty() || RunHoldsNucleus(run_id, line.nucleus);
-}
-
-vector<int> CXAnalysisSuite::TargetsOfLine(const CXSuiteKnownLine &line) const
-{
-    vector<int> v;
-    if (line.nucleus.empty()) return v;
-    for (auto &t : fTargets)
-        if (TargetHoldsNucleus(t, line.nucleus)) v.push_back(t.id);
+    vector<string> v;
+    for (auto &n : fNuclei)
+        if (RunHoldsNucleus(run_id, n.name)) v.push_back(n.name);
     return v;
 }
 
@@ -1528,7 +1664,8 @@ bool CXAnalysisSuite::GetObservationLevelEnergy(const CXSuiteObservation &obs, d
     double Eg = obs.peak.centroid + EscapeEnergy(obs.peak_type);
     err       = obs.peak.centroid_err;
 
-    if (!fSettings.apply_recoil || fMass <= 0.)
+    const double M = NucleusMass(lf->nucleus);
+    if (!fSettings.apply_recoil || M <= 0.)
     {
         e = lf->energy + Eg;
         return true;
@@ -1542,7 +1679,7 @@ bool CXAnalysisSuite::GetObservationLevelEnergy(const CXSuiteObservation &obs, d
     if (obs.feeding_level_id >= 0 && obs.feeding_level_id != tr->from_level)
         if (auto *lx = GetLevel(obs.feeding_level_id)) Ex = lx->energy;
 
-    e = CXNRF::InitialLevelEnergy(Eg, lf->energy, cost, fMass, Ex);
+    e = CXNRF::InitialLevelEnergy(Eg, lf->energy, cost, M, Ex);
     return true;
 }
 
@@ -1552,39 +1689,29 @@ bool CXAnalysisSuite::GetExpectedGammaEnergy(const CXSuiteTransition &tr, const 
     auto *lf = GetLevel(tr.to_level);
     if (li == nullptr || lf == nullptr) return false;
     double Ei = tr.has_energy ? tr.level_energy : li->energy;
-    eg        = ExpectedGammaEnergy(Ei, lf->energy, dets);
+    eg        = ExpectedGammaEnergy(li->nucleus, Ei, lf->energy, dets);
     return true;
 }
 
-double CXAnalysisSuite::ExpectedGammaEnergy(double ei, double ef, const vector<string> &dets)
+double CXAnalysisSuite::ExpectedGammaEnergy(const string &nucleus, double ei, double ef, const vector<string> &dets)
 {
-    if (!fSettings.apply_recoil || fMass <= 0.) return ei - ef;
+    const double M = NucleusMass(nucleus);
+    if (!fSettings.apply_recoil || M <= 0.) return ei - ef;
     bool   ok   = false;
     double cost = GetCosTheta(dets, &ok);
     if (!ok) cost = 0.;
-    return CXNRF::GammaEnergy(ei, ef, cost, fMass);
+    return CXNRF::GammaEnergy(ei, ef, cost, M);
 }
 
 double CXAnalysisSuite::NucleusMass(const string &nucleus)
 {
-    if (ToUpper(nucleus) == ToUpper(fNucleus) && fMass > 0.) return fMass;
+    if (auto *n = GetNucleus(nucleus); n && n->mass > 0.) return n->mass;
     auto it = fMassCache.find(nucleus);
     if (it != fMassCache.end()) return it->second;
     bool from_db = false;
     double m     = NuclearMassFromSymbol(nucleus, from_db); // A u when the database has no mass: shift off by ~1e-4
     if (from_db) fMassCache[nucleus] = m;                  // retried later when the database was still loading
     return m;
-}
-
-double CXAnalysisSuite::ExpectedLineEnergy(const CXSuiteKnownLine &line, const vector<string> &dets)
-{
-    if (line.nucleus.empty() || !fSettings.apply_recoil) return line.energy;
-    double M = NucleusMass(line.nucleus);
-    if (!(M > 0.)) return line.energy;
-    bool ok     = false;
-    double cost = GetCosTheta(dets, &ok);
-    if (!ok) cost = 0.;
-    return CXNRF::LineEnergy(line.energy, cost, M, line.beam_level);
 }
 
 namespace
@@ -1725,13 +1852,175 @@ void CXAnalysisSuite::Recompute()
     }
 }
 
+// ====================================================================== format 1 -> 2
+
+bool CXAnalysisSuite::HasTargetLines() const
+{
+    for (auto &k : fKnownLines)
+        if (!k.nucleus.empty()) return true;
+    return false;
+}
+
+void CXAnalysisSuite::MigrateTargetLines(const function<vector<CXENSDFLevel>(const string &)> &ensdf, vector<string> &report)
+{
+    struct Moved
+    {
+        int transition_id;
+        double beam_level;
+        vector<int> observations;
+    };
+    vector<Moved> moved;
+    set<int> created_levels;
+
+    // the suite level of an ENSDF level (the ground state: the level at 0), created when missing
+    auto level_of = [&](const string &nuc, const CXENSDFLevel &e) {
+        for (auto &l : fLevels)
+        {
+            if (ToUpper(l.nucleus) != ToUpper(nuc)) continue;
+            if ((e.energy == 0. && l.energy == 0.) || (l.ensdf_energy >= 0. && fabs(l.ensdf_energy - e.energy) < 1e-3))
+            {
+                if (l.jpi.empty()) l.jpi = e.jpi;
+                if (l.ensdf_energy < 0.)
+                {
+                    l.ensdf_energy     = e.energy;
+                    l.ensdf_energy_err = e.energy_err;
+                }
+                return l.id;
+            }
+        }
+        auto &l            = AddLevel(nuc, e.energy, e.jpi);
+        l.energy_err       = e.energy_err;
+        l.tentative        = e.uncertain;
+        l.ensdf_energy     = e.energy;
+        l.ensdf_energy_err = e.energy_err;
+        created_levels.insert(l.id);
+        return l.id;
+    };
+
+    vector<int> line_ids;
+    for (auto &k : fKnownLines)
+        if (!k.nucleus.empty()) line_ids.push_back(k.id);
+    for (int kid : line_ids)
+    {
+        CXSuiteKnownLine k = *GetKnownLine(kid);
+        string nuc         = NormalizeNucleus(k.nucleus);
+        if (nuc.empty()) nuc = k.nucleus;
+        const double M      = NucleusMass(nuc);
+        vector<CXENSDFLevel> levels = ensdf(nuc);
+        if (levels.empty())
+        {
+            // the database may not be loaded yet: keep the line as it is, it is moved at a later opening
+            report.push_back(Form("line %s (%.2f keV): no ENSDF level of %s available now: left as it is", k.name.c_str(), k.energy,
+                                  nuc.c_str()));
+            continue;
+        }
+
+        // the pair of levels whose gamma, emitted at rest, is closest to the line
+        int bi = -1, bf = -1;
+        double best = 1e30;
+        for (size_t i = 0; i < levels.size(); i++)
+            for (size_t f = 0; f < levels.size(); f++)
+            {
+                double ei = levels[i].energy, ef = levels[f].energy;
+                if (ef >= ei) continue;
+                double rest = (M > 0.) ? (ei - ef) * (2. * M + ei + ef) / (2. * (M + ei)) : ei - ef;
+                double tol  = max(1., 3. * sqrt(k.energy_err * k.energy_err + levels[i].energy_err * levels[i].energy_err +
+                                                levels[f].energy_err * levels[f].energy_err));
+                double d = fabs(rest - k.energy);
+                if (d <= tol && d < best) best = d, bi = i, bf = f;
+            }
+        auto *line = GetKnownLine(kid);
+        if (bi < 0)
+        {
+            report.push_back(Form("line %s (%.2f keV, %s): no pair of ENSDF levels of %s matches it: kept as a background line",
+                                  k.name.c_str(), k.energy, nuc.c_str(), nuc.c_str()));
+            line->nucleus.clear();
+            line->beam_level = -1.;
+            continue;
+        }
+        string gs_jpi;
+        for (auto &e : levels)
+            if (e.energy == 0.) gs_jpi = e.jpi;
+        AddNucleus(nuc, M, gs_jpi);
+        int from = level_of(nuc, levels[bi]);
+        int to   = level_of(nuc, levels[bf]);
+        int tid  = -1;
+        for (auto &t : fTransitions)
+            if (t.from_level == from && t.to_level == to) tid = t.id;
+        if (tid < 0) tid = AddTransition(from, to).id;
+        if (!k.notes.empty() && GetTransition(tid)->notes.empty()) GetTransition(tid)->notes = k.notes;
+
+        Moved m{tid, k.beam_level, {}};
+        for (auto &o : fObservations)
+            if (o.transition_id < 0 && o.known_line_id == kid)
+            {
+                o.transition_id = tid;
+                o.known_line_id = -1;
+                m.observations.push_back(o.id);
+            }
+        moved.push_back(m);
+        fKnownLines.erase(remove_if(fKnownLines.begin(), fKnownLines.end(), [kid](const CXSuiteKnownLine &x) { return x.id == kid; }),
+                          fKnownLines.end());
+        report.push_back(Form("line %s (%.2f keV) -> %s transition %s (ENSDF %+.2f keV), %zu fit(s) moved", k.name.c_str(), k.energy,
+                              nuc.c_str(), TransitionLabel(tid).c_str(), best, m.observations.size()));
+    }
+
+    // a level made here takes its energy from its transition (to the ground state when it has one)
+    for (int lid : created_levels)
+    {
+        auto *l = GetLevel(lid);
+        if (l == nullptr || l->energy == 0.) continue;
+        int chosen = -1;
+        for (int tid : GetTransitionsFromLevel(lid))
+            if (chosen < 0 || GetLevel(GetTransition(tid)->to_level)->energy == 0.) chosen = tid;
+        if (chosen < 0) continue;
+        l->energy_mode          = "transition";
+        l->energy_transition_id = chosen;
+    }
+
+    // feeding: the fits of a decay from a level outside the beam window were fed by the beam-excited level
+    for (auto &m : moved)
+    {
+        auto *t = GetTransition(m.transition_id);
+        if (t == nullptr) continue;
+        auto *li   = GetLevel(t->from_level);
+        string nuc = li->nucleus;
+        for (int oid : m.observations)
+        {
+            auto *o = GetObservation(oid);
+            if (o == nullptr || o->feeding_level_id >= 0) continue;
+            int feed = -1;
+            if (m.beam_level >= 0.)
+            {
+                for (int lid : GetLevelsOfNucleus(nuc))
+                    if (fabs(GetLevel(lid)->energy - m.beam_level) < 1.) feed = lid;
+            } else
+            {
+                double lo = 0., hi = 0.;
+                if (!GetBeamWindow(o->run_id, lo, hi) || (li->energy >= lo && li->energy <= hi)) continue;
+                vector<int> excited;
+                for (int lid : GetLevelsOfNucleus(nuc))
+                    if (GetLevel(lid)->energy >= lo && GetLevel(lid)->energy <= hi) excited.push_back(lid);
+                if (excited.size() == 1) feed = excited.front();
+            }
+            if (feed >= 0 && feed != t->from_level)
+            {
+                o->feeding_level_id = feed;
+                report.push_back(Form("  fit #%d: beam-excited level %s", oid, LevelLabel(feed, true).c_str()));
+            }
+        }
+    }
+    Recompute();
+}
+
 // ====================================================================== labels
 
-string CXAnalysisSuite::LevelLabel(int level_id)
+string CXAnalysisSuite::LevelLabel(int level_id, bool with_nucleus)
 {
     auto *l = GetLevel(level_id);
     if (l == nullptr) return "?";
     ostringstream s;
+    if (with_nucleus && !l->nucleus.empty()) s << l->nucleus << " ";
     s.setf(ios::fixed);
     s.precision(l->energy == 0. ? 0 : 2);
     s << l->energy;
@@ -1743,7 +2032,7 @@ string CXAnalysisSuite::TransitionLabel(int transition_id)
 {
     auto *t = GetTransition(transition_id);
     if (t == nullptr) return "?";
-    return LevelLabel(t->from_level) + " -> " + LevelLabel(t->to_level);
+    return LevelLabel(t->from_level, true) + " -> " + LevelLabel(t->to_level);
 }
 
 string CXAnalysisSuite::KnownLineLabel(int line_id)

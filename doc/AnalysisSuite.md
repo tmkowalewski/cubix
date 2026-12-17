@@ -8,7 +8,7 @@ The Analysis Suite collects the peak fits of an NRF experiment in one place:
 
 Each peak fitted with the 1D peak fitter can be saved in the suite and assigned to a transition or to a known background or calibration line. The suite stores everything needed to reproduce the fit. The same γ ray seen in another detector group or run is stored as another fit of the same transition. The suite then calculates level and transition energies from all fits, correcting each one for recoil and Doppler shift.
 
-Use one suite per target nucleus.
+One suite holds every nucleus of the experiment (⁷⁰Ge, the ¹⁶O of a GeO₂ target, the ¹¹B of the flux target…), each with its own level scheme.
 
 ---
 
@@ -19,7 +19,7 @@ Use one suite per target nucleus.
 3. [Creating and opening a suite](#3-creating-and-opening-a-suite)
 4. [Runs and detectors](#4-runs-and-detectors)
 5. [Saving fits](#5-saving-fits)
-6. [The level scheme](#6-the-level-scheme)
+6. [Nuclei and level schemes](#6-nuclei-and-level-schemes)
 7. [Peak types and lines](#7-peak-types-and-lines)
 8. [Spectrum markers](#8-spectrum-markers)
 9. [Browsing, editing and refitting](#9-browsing-editing-and-refitting)
@@ -38,14 +38,15 @@ Use one suite per target nucleus.
 
 | Object | What it is |
 |---|---|
-| **Suite** | One target nucleus. It holds the nuclear mass (shown and entered in atomic mass units, u), settings, runs, detectors, the level scheme and all fits. |
+| **Suite** | One experiment: its nuclei, settings, runs, detectors, targets, background lines and all fits. |
+| **Nucleus** | A nucleus whose γ rays are studied (`70Ge`, `16O`, `11B`): its nuclear mass (shown and entered in atomic mass units, u) and its own level scheme. Its levels and transitions are only marked and suggested in the runs whose target holds that isotope ([§6](#6-nuclei-and-level-schemes)). |
 | **Run** | One beam-energy setting: a name, the beam energy, an optional beam FWHM, the ROOT files used, the target in the beam, notes, and optionally its beam flux ([§12](#12-beam-flux)). |
 | **Target** | A physical target disc: diameter, mass, chemical composition and isotopic composition, each with an uncertainty. It gives the areal density of an isotope of interest ([§13](#13-targets-and-areal-density)). |
 | **Detector** | One detector (e.g. `C1`, `B3`) and its position: θ (polar angle to the beam axis), φ (azimuth) and an optional distance. |
 | **Detector group** | The detectors summed in one histogram, e.g. `C1+C5` for `c1c5_abE`. A single detector is a group of one. |
-| **Level** | Energy, uncertainty, J^π, a tentative flag and notes, plus optionally the ENSDF adopted level it corresponds to. The ground state (0 keV) is created with the suite. |
-| **Transition** | A γ decay from an initial level to a final level, with an optional multipolarity. Its energy comes from its fits. |
-| **Line** | A γ line that isn't a transition of the suite nucleus. A **background/contaminant line** (room background ⁴⁰K, ²⁰⁸Tl…, a contaminant, a calibration source) can appear in every run. A **target line** belongs to a nucleus of a target (¹¹B in a boron target) and can only appear in the runs whose target holds that element. It has a name, an energy at rest, a kind, optionally a nucleus, and can be hidden from the spectrum markers. |
+| **Level** | A level of one nucleus: energy, uncertainty, J^π, a tentative flag and notes, plus optionally the ENSDF adopted level it corresponds to. Each nucleus's ground state (0 keV) is created with the nucleus. |
+| **Transition** | A γ decay from an initial level to a final level of the same nucleus, with an optional multipolarity. Its energy comes from its fits. |
+| **Background line** | A γ line emitted at rest that isn't a transition of a suite nucleus: room background (⁴⁰K, ²⁰⁸Tl…), a calibration source. It can appear in every run. It has a name, an energy, a kind (background, calibration, other) and can be hidden from the spectrum markers. A γ ray of a nucleus excited by the beam (¹⁶O in GeO₂, ¹¹B) is a transition of that nucleus instead. |
 | **Fit** | One fitted peak: the run, the detector group, the source histogram and file, every peak parameter and the complete fit settings. It has a **peak type** (full-energy, single escape, double escape, sum, other) and belongs to one transition, to one line, or is *unassigned*. |
 
 **Frame:** the HIγS beam travels along **+z** and is linearly polarized. **φ = 0** is the **+x** axis, where detector 1 sits (to the right when looking upstream).
@@ -82,8 +83,7 @@ The *Analysis suite* box has four buttons:
 - **New**: creates a suite. It asks for:
   - **Suite name**: the name of the folder that will be created.
   - **Parent folder**: where that folder is created.
-  - **Target nucleus**, e.g. `70Ge`.
-  - **Nuclear mass in u**: leave it empty to compute it from the tkn database as `A·u + Δ − Z·mₑ`, i.e. the atomic mass minus the electron masses. For example, 70Ge gives 69.9066940 u (the atomic mass is 69.9242 u). If cubix doesn't know the nucleus, you have to give the mass.
+  - **Nuclei**, e.g. `70Ge, 16O`. Add more later with **+ Nucleus** ([§6](#6-nuclei-and-level-schemes)). Each mass comes from the tkn database as `A·u + Δ − Z·mₑ`, i.e. the atomic mass minus the electron masses. For example, 70Ge gives 69.9066940 u (the atomic mass is 69.9242 u). For a nucleus cubix doesn't know, A·u is used: set the right mass with right-click → **Edit nucleus…**.
 - **Open**: opens an existing `suite.json`.
 - **Close**: closes the suite. The suite is saved after every change, so closing doesn't lose anything.
 - **Settings**: opens the suite settings (see [§14](#14-suite-settings-and-naming-rules)).
@@ -158,14 +158,14 @@ The dialog fills in what it can work out:
 - **One row per fitted peak**, each with:
   - a check box: untick it to skip that peak;
   - a **peak type**: full-energy, single-escape, double-escape, sum or other;
-  - a **target list** of transitions and lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`. Transitions from a level **above the beam window** of the run (E_beam + 2·FWHM, see [§8](#8-spectrum-markers)) are never listed: the beam cannot excite them. Neither are target lines of an element the run's target does not hold, nor transitions of the suite nucleus when the target does not hold its element ([§8](#8-spectrum-markers)). The same holds in **Peak type and assignment…**, except that a fit keeps its current target in the list.
+  - a **target list** of transitions and lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`. Transitions from a level **above the beam window** of the run (E_beam + 2·FWHM, see [§8](#8-spectrum-markers)) are never listed: the beam cannot excite them. Neither are transitions of a nucleus the run's target does not hold ([§8](#8-spectrum-markers)). The same holds in **Peak type and assignment…**, except that a fit keeps its current target in the list.
 
     The best match within the tolerance (2 keV by default) is pre-selected, along with its peak type. The other choices are **unassigned**, **\<new transition…\>** and **\<new line…\>**.
 
 Click **OK**. Then:
 
 - Each detector the suite doesn't know yet asks for its position.
-- **\<new transition…\>** asks for the initial and final levels (see [§6](#6-the-level-scheme)). **\<new line…\>** asks for its name, energy and kind. For an escape peak, both start from the γ energy, i.e. the fitted position plus 511 or 1022 keV.
+- **\<new transition…\>** asks for the initial and final levels (see [§6](#6-nuclei-and-level-schemes)). **\<new line…\>** asks for its name, energy and kind. For an escape peak, both start from the γ energy, i.e. the fitted position plus 511 or 1022 keV.
 - **Duplicate guard:** if the same target already has a fit of the same peak type for this run and detector group, a dialog lists those fits and asks what to do:
   - **Yes**: replace the old fit. The replacement keeps the old fit's beam-excited level, excluded flag and notes, and its role as the transition's energy source.
   - **No**: keep both fits.
@@ -181,13 +181,21 @@ For each saved peak, the suite stores:
 
 ---
 
-## 6. The level scheme
+## 6. Nuclei and level schemes
 
-The tree's **Level scheme** folder lists the levels. Under each level are the transitions it decays by, and under each transition are its fits.
+The tree's **Nuclei** folder lists the nuclei of the suite, e.g. `16O   (M = 15.990526 u, 3 levels, 2 transitions)`. Under each nucleus are its levels, under each level the transitions it decays by, and under each transition its fits.
+
+### Nuclei
+
+- **Add a nucleus:** **+ Nucleus**, or right-click the suite or the *Nuclei* folder → **Add nucleus…**, and give it as `16O`. Its mass comes from the tkn database and its ground state (with the ENSDF J^π) is created.
+- **From a target:** when you save a target ([§13](#13-targets-and-areal-density)), the suite offers to add each of its isotopes making up at least 1 % of its element that isn't a nucleus yet, e.g. `16O` for GeO₂. Answer yes or no for each.
+- **Right-click a nucleus** for **Add level of …**, **Edit nucleus…** (nuclear mass in u, notes) and **Delete**. Deleting a nucleus deletes its levels and transitions; their fits become unassigned. The last nucleus can't be deleted.
+
+**Which nuclei a run sees.** A nucleus is *in* a run when the run's target holds that **isotope**: its element is in the target's composition and the isotope's abundance (given in the target's isotopic composition, or the natural one from tkn) is above 0. So ⁷⁰Ge and ¹⁶O are in a GeO₂ run, ¹¹B in a boron run, and a boron run shows no ⁷⁰Ge or ¹⁶O. A run without a target (or with an unknown run) sees every nucleus. Markers, branch markers, save-dialog suggestions and the new-transition dialog only use the nuclei in the run. The *Nuclei* folder's details list the targets holding each nucleus.
 
 ### ENSDF levels
 
-The suite reads the **ENSDF Adopted Levels** of the target nucleus from cubix's built-in tkn database. ENSDF levels appear as `ENSDF 1039.5060(90) keV 2+` in the level dialogs.
+The suite reads the **ENSDF Adopted Levels** of each nucleus from cubix's built-in tkn database. ENSDF levels appear as `ENSDF 1039.5060(90) keV 2+` in the level dialogs.
 
 A level created from ENSDF gets:
 - the ENSDF energy and uncertainty as its starting energy;
@@ -199,9 +207,9 @@ Once a level's energy comes from your fits, the details pane shows the differenc
 
 ### Levels
 
-Create a level with **+ Level**. Either:
-- pick an **ENSDF adopted level** from the list (J^π is taken from ENSDF if you leave it empty), or
-- leave the list on *\<none\>* and type an energy and J^π.
+Create a level with **+ Level** (or right-click a nucleus → **Add level of …**). With a nucleus, or one of its levels or transitions, selected in the tree, **+ Level** only offers that nucleus; otherwise it offers all of them. Either:
+- pick an **ENSDF adopted level** from the list; each entry starts with its nucleus, e.g. `16O: ENSDF 6129.89(4) keV 3-` (J^π is taken from ENSDF if you leave it empty), or
+- leave the list on *\<none\>*, choose the nucleus, and type an energy and J^π.
 
 A new transition can also create levels (see below). Right-click a level for:
 
@@ -214,17 +222,17 @@ A new transition can also create levels (see below). Right-click a level for:
 
 ### Transitions
 
-A transition goes from an initial level to a final level. **\<new transition…\>** in the save dialog offers:
+A transition goes from an initial level to a final level of the same nucleus. **\<new transition…\>** in the save dialog offers one combined list over the nuclei in the fit's run (all nuclei when the run is unknown). Every entry starts with its nucleus:
 
 - **Initial level**: one of
-  - *\<new level from this peak\>*: its energy is computed from the fitted γ energy with the recoil correction;
-  - an existing suite level;
-  - an **ENSDF level**. These are sorted by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `ENSDF 1707.689(14) keV 2+  (−0.07 keV to 1039.51 (2+))`. ENSDF levels above the beam window of the fit's run are not suggested (they stay available as final levels).
+  - *`16O: <new level from this peak>`*, one per nucleus: its energy is computed from the fitted γ energy with the recoil correction for that nucleus's mass;
+  - an existing suite level, e.g. `70Ge: 1039.51 keV 2+ [#1]`;
+  - an **ENSDF level**. These are sorted, across all the nuclei, by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `16O: ENSDF 6129.89(4) keV 3-  (+0.21 keV to 16O 0 (0+))`. ENSDF levels above the beam window of the fit's run are not suggested (they stay available as final levels).
 
   When the best ENSDF match is within the suggestion tolerance (2 keV by default), it is preselected together with its final level. A new or ENSDF initial level takes its energy from this transition's fits.
 - **Final level**: an existing suite level or an ENSDF level. An ENSDF final level is added to the suite with its ENSDF energy (manual).
 
-If that transition already exists, the existing one is used.
+The initial and final levels must belong to the same nucleus. If that transition already exists, the existing one is used. From a level's right-click menu (**Add transition from this level…**) only its own nucleus is offered.
 
 Right-click a transition for:
 
@@ -261,21 +269,13 @@ Escape and sum peaks are attached to the transition (or line) they come from, so
 
 To change a fit's type or target later, right-click it → **Peak type and assignment…**. The duplicate guard also applies there: **Yes** deletes the other fits of the same target, type, run and detectors.
 
-### Background/contaminant lines and target lines
+### Background lines
 
-Lines come in two kinds:
+The **Background Lines** folder lists the lines emitted **at rest**: room background, calibration sources and any other line that isn't a γ ray of a beam-excited nucleus. They can appear in every run and are marked and suggested at their energy in every detector. A line's energy is the γ energy at rest, as in ENSDF (emission recoil included).
 
-- **Background/contaminant lines** have no nucleus. The **Background/Contaminant Lines** folder lists them, and they can appear in every run.
-- **Target lines** have a nucleus (`11B`, `16O`…). Each one is listed under every target holding that element, in the **Targets** folder: a `16O` line appears under a GeO₂ target. A target line is only marked and suggested in the runs whose target holds that element (see [§8](#8-spectrum-markers)). A target line whose element no target holds stays in the background/contaminant folder, so it isn't lost.
+γ rays of a nucleus excited by the beam, like ¹⁶O in a GeO₂ target or ¹¹B in a boron flux target, are **transitions of that nucleus** ([§6](#6-nuclei-and-level-schemes)): they get the recoil and Doppler correction for their nucleus's mass and are only marked in runs whose target holds it.
 
-A line's **energy is the γ energy at rest**, as in ENSDF (emission recoil included).
-
-- A **background/contaminant line** comes from nuclei at rest. It is marked and suggested at that energy in every detector.
-- A **target line** is emitted by a nucleus the beam has just excited, so it is shifted like a transition of the suite nucleus: recoil + Doppler, using the mass of the line's nucleus and the detector angle ([§11](#11-energies-and-the-recoil--doppler-correction)). For 11B the shift is about 2.5 keV × cos θ: the 5018.98 keV line is expected at 5017.56 keV in B2 (θ = 125.3°), 5017.24 keV at 135°, and 5018.98 keV at 90°. The markers, the save-dialog suggestions and the deviations below all use this expected energy. A marker is placed where the spectrum's detectors see the line, but its label keeps the rest energy the line is known by (`11B 5018.98`); its tooltip gives the expected position. The line's details list the expected energy for every detector.
-- By default a target line is taken as the **ground-state decay of the level the beam excited**. For a cascade line (for example 11B 5020 → 2125 keV), give the level the beam excites in **Edit line…** (*Target line: level excited by the beam*): its photon's momentum sets the Doppler shift.
-- With *Recoil + Doppler correction* off in the settings, every line stays at its rest energy.
-
-Each line shows its fits, and its details give each fit's deviation (fitted position + escape energy − expected energy) and their weighted mean. That mean is a quick check of the energy calibration.
+Each line shows its fits, and its details give each fit's deviation (fitted position + escape energy − line energy) and their weighted mean. That mean is a quick check of the energy calibration.
 
 A new suite starts with the 78 natural room-background lines seen in the background run (kind `background`; the notes give the decay chain):
 
@@ -295,13 +295,10 @@ A new suite starts with the 78 natural room-background lines seen in the backgro
 
 The values with three decimals are NNDC energies with their uncertainties. The others are tabulated to 0.1 keV and carry a 0.05 keV rounding uncertainty: edit a line if you use it as a calibration point. The list is meant to be complete: escape peaks of lines are never marked or suggested, so the only background escape that was seen, the 2614.5 single escape, is a line of its own. Neutron-induced lines are not included; add the ones you need with **+ Line**.
 
-- **Add a background/contaminant line:** use **+ Line**, or right-click the folder → **Add background/contaminant line…** and give a name, energy, uncertainty, kind (background, contaminant, calibration or other) and notes. Leave *Nucleus of a target* empty.
-- **Add a target line:** right-click a target → **Add line of this target…**. The nucleus is pre-filled with the target's isotope of interest; change it for another element of the target (`16O` in GeO₂). Any line becomes a target line by giving it a nucleus in **Edit line…**.
+- **Add a background line:** use **+ Line**, or right-click the folder → **Add background line…** and give a name, energy, uncertainty, kind (background, calibration or other) and notes.
 - **Hide or show a line:** right-click it → **Hide Line** or **Show Line**. A hidden line is tagged `[hidden]` in the tree and gets no spectrum marker. It is still suggested in the save dialog, and its fits are kept.
 - **Restore the common lines:** right-click the folder → **Add the common background lines** adds any that are missing. Lines within 0.5 keV of an existing line are skipped.
 - **Edit or delete:** right-click a line. Deleting a line makes its fits unassigned.
-
-Lines are taken as emitted at rest: they have no recoil or Doppler correction. For a target line from resonance fluorescence, give the energy you expect to see (the ¹¹B 4444 keV line sits about 1 keV below the level energy because of the recoil).
 
 ---
 
@@ -309,9 +306,9 @@ Lines are taken as emitted at rest: they have no recoil or Doppler correction. F
 
 The *Spectrum markers* box draws an arrow at the expected position of each peak on a 1D spectrum. For transitions, the position includes the recoil and Doppler shift for the detectors of the histogram; it uses the level energy measured so far, or the level's starting energy before any fit.
 
-- **Transitions**: label `1040→0`, in blue.
+- **Transitions**: of the nuclei in the run, labelled with the nucleus, e.g. `70Ge 1040→0` or `11B 5020→2125`, in blue. The arrow sits where the histogram's detectors see the γ ray (recoil + Doppler for that nucleus); the label keeps the level energies.
 - **SE/DE**: also mark the single- and double-escape peaks of the transitions already identified (a full-energy fit saved in any run), with dashed arrows labelled `SE …` and `DE …`. Unfitted transitions and lines get no escape markers.
-- **Lines**: the background/contaminant lines and the target lines of the run, labelled with the line name and the marker energy (e.g. `40K 1460.8`, `208Tl SE 2103.5`), in gray. Hidden lines are not marked. With all 78 default lines the full spectrum is crowded; zoom in, or hide the lines you do not need.
+- **Lines**: the background lines, labelled with the line name and the marker energy (e.g. `40K 1460.8`, `208Tl SE 2103.5`), in gray. Hidden lines are not marked. With all 78 default lines the full spectrum is crowded; zoom in, or hide the lines you do not need.
 - **Green** marks a peak that already has a fit of that type for this run and detector group, so you can see at a glance what is left to fit.
 - **Auto**: marks every 1D histogram as it is drawn. **Mark** marks the selected pad now; **Clear** removes the markers.
 
@@ -323,12 +320,7 @@ The markers reposition themselves above the data whenever the pad is redrawn, in
 
 Then click **Save fit result**: the save dialog will have the target and type pre-selected. While you are defining a fit by hand (**New fit**), clicking a marker just places an arrow, as usual.
 
-**Only what the run's target can give:** when the run of the histogram has a target, its spectrum is marked with
-- the background/contaminant lines;
-- the target lines whose element the target holds (`16O` lines on a GeO₂ run, `11B` lines on a boron run);
-- the transitions and branches of the suite nucleus only if the target holds its element: a boron run shows no ⁷⁰Ge transitions.
-
-The save dialog and **Peak type and assignment…** suggest the same set. When the run is unknown or has no target, everything is marked.
+**Only what the run's target can give:** when the run of the histogram has a target, its spectrum is marked with the background lines and with the transitions and branches of the nuclei in the run ([§6](#6-nuclei-and-level-schemes)): ⁷⁰Ge and ¹⁶O on a GeO₂ run, ¹¹B on a boron run. The save dialog and **Peak type and assignment…** suggest the same set. When the run is unknown or has no target, every nucleus is marked.
 
 **Beam window cut:** when the run (or the beam energy in the file name) is known, nothing above the top of its beam window (E_beam + 2·FWHM) is marked: no transition from a higher level, its escapes included, and no line above it. A level above it chosen in the branch combo gives a warning instead of markers.
 
@@ -338,15 +330,15 @@ If the detectors of the histogram aren't defined in the suite, the transition ma
 
 The second row of the box marks where a level *could* decay to a lower level that it has no transition to yet. Use it to look for weak branches. Turn on **Branches of** and choose which levels decay in the combo:
 
-- **levels in the beam window** (default): the suite levels within E_beam ± 2·FWHM of the histogram's run. Two FWHM keep the weak lines of levels at the edges of the beam profile. The FWHM is the run's beam FWHM, or, when the run has none, a percentage of the beam energy set in the suite settings (3% by default).
-- **a single level**: pick it in the combo. While the combo is on a single level, clicking a level in the tree also selects it there.
+- **levels in the beam window** (default): the levels of the run's nuclei within E_beam ± 2·FWHM of the histogram's run. Two FWHM keep the weak lines of levels at the edges of the beam profile. The FWHM is the run's beam FWHM, or, when the run has none, a percentage of the beam energy set in the suite settings (3% by default).
+- **a single level**: pick it in the combo (entries start with the nucleus). While the combo is on a single level, clicking a level in the tree also selects it there.
 
-The final levels are all the suite levels below the decaying one, except those it already has a transition to, and except levels inside the beam window themselves: a decay between two beam-excited levels is too weak to see. Two checkboxes narrow or widen this:
+The final levels are the levels of the same nucleus below the decaying one, except those it already has a transition to, and except levels inside the beam window themselves: a decay between two beam-excited levels is too weak to see. Two checkboxes narrow or widen this:
 
 - **ENSDF**: also the ENSDF adopted levels that aren't in the suite yet, drawn in magenta and labelled `(ENSDF)`. In a dense level scheme this adds many markers (over 100 for one 6.7 MeV level in ⁷⁰Ge), so use it with a single level and zoom in.
 - **Jpi rule** (on by default): keep only decays possible as a dipole (E1/M1, no 0 → 0) or E2 (ΔJ = 2, same parity). A level with no or unparsable J^π is always kept; a list like `(1,2)+` is kept if any value fits.
 
-Candidates are dotted orange arrows labelled `?1708→1040`, at the energy with the recoil and Doppler correction for the histogram's detectors. They have no escape markers. Changing any of the options redraws the markers of the selected pad.
+Candidates are dotted orange arrows labelled `?70Ge 1708→1040`, at the energy with the recoil and Doppler correction for the histogram's detectors. They have no escape markers. Changing any of the options redraws the markers of the selected pad.
 
 **Click a candidate to fit it** (±8 keV range, as for a marker without an earlier fit). In the save dialog, the peak is preset to **\<new transition…\>** when the fit lies within the suggestion tolerance of the candidate, and the new-transition dialog opens with the initial and final levels preselected. An ENSDF final level is added to the suite at that point. Once saved, the candidate becomes a normal transition marker. If the fit slides onto a different peak (e.g. a background line nearby), the usual suggestions take over instead.
 
@@ -358,12 +350,14 @@ Clicking an item shows its details in the pane below the tree. The tree keeps it
 
 | Item | Details shown |
 |---|---|
-| Suite | Nucleus, nuclear mass in u (and Mc² in keV), folder, counts, correction on or off, naming rules |
+| Suite | Nuclei with their mass in u (and Mc² in keV) and number of levels, folder, counts, correction on or off, naming rules |
+| Nuclei folder | Each nucleus and the targets holding it, with the isotope's abundance |
+| Nucleus | Mass, number of suite and ENSDF levels, targets holding it, notes |
 | Run | Beam energy and FWHM, files, notes |
 | Detector | θ, φ, distance, notes |
 | Level | Energy ± error, J^π, energy source, ENSDF level and difference from it, transitions out (decays to) and in (fed by) |
 | Transition | E_i − E_f, the initial-level energy from the fits, the energy source, and every fit with its type, measured position and deduced level energy |
-| Line | Energy, kind, whether it is hidden, its nucleus and the targets holding it (or "background/contaminant"), each fit's deviation from the line energy and their weighted mean |
+| Line | Energy, kind, whether it is hidden, each fit's deviation from the line energy and their weighted mean |
 | Fit | Run, detectors, ⟨cos θ⟩, histogram, file and object path, what it is a peak of (and its type), fit range, position, area, efficiency-corrected area, FWHM, χ²/ndf, p-value, the deduced level energy or the deviation from the line, the beam-excited level, workspace, notes |
 
 ### Fits
@@ -388,7 +382,7 @@ Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits
 
 ## 10. Coverage plot
 
-The *Coverage* box draws a table in a new **Coverage** canvas tab. Use it to see which fits are still missing.
+The *Coverage* box draws a table in a new **Coverage** canvas tab. Use it to see which fits are still missing. The first combo picks **All nuclei** or one nucleus; the rows are the transitions, labelled with their nucleus (`11B 5019.90 (3/2-) -> 0 (3/2-)`) and grouped by nucleus.
 
 - **All runs**: transitions × runs. Each cell is the number of distinct detector groups with a fit.
 - **One run**: transitions × detector groups for that run. Each cell is the number of fits.
@@ -590,7 +584,7 @@ The run is chosen in this order:
 
 ## 13. Targets and areal density
 
-A target is the physical disc in the beam. The **Targets** folder of the tree lists the suite's targets, each with its formula and the areal density of its isotope of interest. Under each target are the target lines of its elements (see [§7](#7-peak-types-and-lines)); there is still a single level scheme, that of the suite nucleus. Add one with **+ Target**, or from the right-click menu of the suite or of the *Targets* folder. Each run then names its target (**Edit run…**, field *Target*).
+A target is the physical disc in the beam. The **Targets** folder of the tree lists the suite's targets, each with its formula, the areal density of its isotope of interest and the suite nuclei it holds (`nuclei 70Ge, 16O`). A target decides which nuclei a run sees ([§6](#6-nuclei-and-level-schemes)). Saving a target offers to add its isotopes (≥ 1 %) that aren't nuclei yet. Add one with **+ Target**, or from the right-click menu of the suite or of the *Targets* folder. Each run then names its target (**Edit run…**, field *Target*).
 
 ### Target dialog
 
@@ -599,7 +593,7 @@ A target is the physical disc in the beam. The **Targets** folder of the tree li
 | Name | Unique within the suite; the run dialog lists targets by name. |
 | Diameter (mm) ± error | Diameter of the disc. |
 | Total mass (g) ± error | Mass of the whole target (the compound, e.g. all of the GeO₂). |
-| Isotope of interest | e.g. `70Ge` (also `Ge70`, `Ge-70`). A new target proposes the suite nucleus. |
+| Isotope of interest | e.g. `70Ge` (also `Ge70`, `Ge-70`). A new target proposes the suite's first nucleus. |
 | Composition | One element per line: `element  number  [error]`, the atoms per formula unit. GeO₂ is `Ge 1` and `O 2`. A formula on one line (`GeO2`) is also read. |
 | Isotopic composition | One isotope per line: `isotope  atom %  [error]`, e.g. `70Ge  97.5  0.5`. |
 | Notes | Free text. |
@@ -665,8 +659,6 @@ The **Settings** button opens these fields:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Target nucleus | (from New) | Label only. |
-| Nuclear mass M (u) | from the tkn database | Nuclear (not atomic) mass, used by the recoil correction. If you change the nucleus and leave the mass unchanged, the mass of the new nucleus is taken from the database. |
 | Detector part of the histogram name | `([A-Za-z]+[0-9]+(?:\+?[A-Za-z]+[0-9]+)*)` | Regular expression; group 1 is the part of the name that holds the detectors: the first run of detector names, optionally joined by `+` (`c1c5` in `c1c5_abE`, `C1+C5` in `addbackE_C1+C5`). Suites that still had the old default, `^([^_]+)`, get this one when opened: it reads the same names, and the summed ones too. |
 | Detector names in that part | `[A-Za-z]+[0-9]+` | Every match is one detector (`c1`, `c5`), converted to upper case. |
 | Beam energy in the file name | `([0-9]+(\.[0-9]+)?) *MeV` | Group 1 is the beam energy. |
@@ -677,6 +669,8 @@ The **Settings** button opens these fields:
 | Warn when the beam-shape FWHM differs from the run's by more than (%) | 5 | Tolerance of the FWHM check in [§12](#12-beam-flux). |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
+
+The nuclei and their masses are edited from the tree (right-click a nucleus → **Edit nucleus…**, [§6](#6-nuclei-and-level-schemes)).
 
 If your histograms are named differently, change the two detector regular expressions. For example, `ge01_ge05_sum` would need a detector field of `^(.*)_sum` and a token of `ge[0-9]+`.
 
@@ -695,14 +689,24 @@ MySuite/
 The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `beam_shape_used`, `gamma_per_keV`, `gamma_per_keV_s` and, when the fit is used, `beam_shape_fit` (see [§12](#12-beam-flux)). **Detector sums…** adds a `det_sums/` folder with the summed add-back spectra, such as `addbackE_C1+C5` (see [§4](#detector-sums)).
 
 - `suite.json` is human-readable and written atomically: a temporary file is renamed over the old one, so a crash cannot leave a half-written file.
-- The mass is stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading).
+- `format_version` is 2. `nuclei` lists the nuclei with their `name`, `notes` and mass, stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading). Each level has a `nucleus`.
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
-- `known_lines` lists the lines, with their `nucleus` (empty for a background/contaminant line), `shown` flag and `beam_level_keV` (level the beam excites for a target cascade line, −1: ground-state decay). Each fit has a `peak_type` and a `known_line` id (−1 for none).
+- `known_lines` lists the background lines with their `shown` flag. Each fit has a `peak_type` and a `known_line` id (−1 for none).
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
 - `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
+
+### Suites from an older cubix (format 1)
+
+A format-1 suite had a single nucleus (`nucleus`, `mass_keV`) and *target lines*: lines with a nucleus (`11B 5018.98`) that were Doppler shifted. When cubix opens one:
+
+1. It copies `suite.json` to **`suite.json.format1-backup`** (once; the copy is never overwritten), then converts the suite: the old nucleus becomes the first entry of `nuclei` and owns every existing level.
+2. Each target line is moved into the level scheme of its nucleus from ENSDF: the nucleus is added, the pair of ENSDF levels whose γ energy at rest best matches the line (within max(1 keV, 3σ)) becomes a transition, and the line's fits are moved to it. The new levels take their energy from the transition. A cascade line's *level excited by the beam* becomes the beam-excited level of its fits; when it wasn't given and the initial level is outside the run's beam window, the nucleus's single level inside the window is used. The terminal prints one line per moved line.
+3. A target line with no matching ENSDF levels stays a background line, with a note in its details. If ENSDF has no levels for that nucleus, the line is left as it is until a later opening.
+
+The converted suite is saved as format 2 at once.
 
 ---
 
@@ -711,7 +715,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - Uncertainties are **statistical only**. Energy-calibration uncertainty isn't added yet.
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
-- Every target line is treated as emitted by a beam-excited nucleus. A target-element line from another process (e.g. activation, a nucleus at rest) would be marked with a Doppler shift it doesn't have: enter it without a nucleus instead.
+- A transition is always treated as emitted by a beam-excited nucleus. A γ ray of a suite nucleus from another process (e.g. activation, a nucleus at rest) gets a Doppler shift it doesn't have: enter it as a background line instead.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
 - The flux posterior includes the errors of C(E), the monitor counts, the efficiency, the transmission and the live fraction. The beam shape (measured or fitted) and the run time are treated as exact: the fit's parameter errors are shown but not propagated.
 
@@ -733,7 +737,8 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 | Polarization asymmetry plots (horizontal vs. vertical, user-selectable ratio) | Phase 2 (planned) |
 | C1: spectrum markers (transitions, escapes, lines; fitted status; click to fit) | ✅ Phase 2 |
 | Branch markers: possible decays of a level (beam window or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
-| C3: peak types (SE, DE, sum) attached to their transition, background/contaminant and target lines (show/hide), calibration check | ✅ Phase 2 |
+| C3: peak types (SE, DE, sum) attached to their transition, background lines (show/hide), calibration check | ✅ Phase 2 |
+| Several nuclei per suite, each with its ENSDF level scheme; markers, suggestions and new transitions limited to the nuclei of the run's target; format-1 target lines moved to their nucleus | ✅ |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
 | Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check, overlay | ✅ |
 | Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
