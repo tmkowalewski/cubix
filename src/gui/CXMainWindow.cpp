@@ -500,6 +500,13 @@ void CXMainWindow::HandleMovement(Int_t EventType, Int_t EventX, Int_t EventY, T
     SetPalette();
 
     fSelectedPad = fCanvas->GetClickSelectedPad();
+    // a click in a pad: its suite markers are redrawn if the suite changed since they were drawn (nothing to do
+    // otherwise; not when a marker itself is clicked, it is handling the event)
+    if (EventType == kButton1Down && fSelectedPad && fSuiteManager && !(selected && selected->InheritsFrom("CXSuiteMarker")))
+    {
+        fSuiteManager->RefreshStaleMarkers(fSelectedPad);
+        fSelectedPad->Update();
+    }
 
     if (gPad && selected != nullptr)
     {
@@ -802,6 +809,8 @@ void CXMainWindow::DoTab(Int_t tabnr)
         fSelectedPad = fCanvas->cd(1);
     fCanvas->SetSelectedPad((TPad *)fSelectedPad);
     RefreshTitles(fCanvas);
+    // suite markers drawn before the last change of the suite (a fit saved in another tab...)
+    if (fSuiteManager) fSuiteManager->RefreshStaleMarkers(fCanvas);
     fCanvas->Update();
 
     //------- Editor -----------

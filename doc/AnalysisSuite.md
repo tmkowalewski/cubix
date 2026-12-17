@@ -312,7 +312,7 @@ The *Spectrum markers* box draws an arrow at the expected position of each peak 
 - **Green** marks a peak that already has a fit of that type for this run and detector group, so you can see at a glance what is left to fit.
 - **Auto**: marks every 1D histogram as it is drawn. **Mark** marks the selected pad now; **Clear** removes the markers.
 
-The markers reposition themselves above the data whenever the pad is redrawn, including after zooming or switching to a log scale. Hovering over one shows its target and expected energy in the status bar.
+The markers reposition themselves above the data whenever the pad is redrawn, including after zooming or switching to a log scale. Markers drawn before a change of the suite (a fit saved or a transition added from another spectrum, a marker option changed) are redrawn when their canvas tab is brought to the front or their pad is clicked, so every marked spectrum shows the new transitions and the green state of the new fits. Hovering over one shows its target and expected energy in the status bar.
 
 **Click a marker to fit its peak.** This removes the fits already on the pad, then fits the peak:
 - If the suite already has a fit of this peak, preferably in the same detectors, its range, peak seeds (a multiplet included) and every fitter setting are reused, shifted to the expected position.
