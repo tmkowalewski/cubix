@@ -738,6 +738,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             s->fSettings.beam_fwhm_rel        = js.value("beam_fwhm_rel", s->fSettings.beam_fwhm_rel);
             s->fSettings.apply_recoil         = js.value("apply_recoil", s->fSettings.apply_recoil);
             s->fSettings.flux_fwhm_tolerance  = js.value("flux_fwhm_tolerance", s->fSettings.flux_fwhm_tolerance);
+            s->fSettings.det_sums             = js.value("det_sums", s->fSettings.det_sums);
         }
 
         for (auto &jr : j.value("runs", json::array()))
@@ -866,7 +867,8 @@ bool CXAnalysisSuite::Save(string &error) const
                          {"marker_fit_halfwidth_keV", fSettings.marker_fit_halfwidth},
                          {"beam_fwhm_rel", fSettings.beam_fwhm_rel},
                          {"apply_recoil", fSettings.apply_recoil},
-                         {"flux_fwhm_tolerance", fSettings.flux_fwhm_tolerance}};
+                         {"flux_fwhm_tolerance", fSettings.flux_fwhm_tolerance},
+                         {"det_sums", fSettings.det_sums}};
 
     json runs = json::array();
     for (auto &r : fRuns)

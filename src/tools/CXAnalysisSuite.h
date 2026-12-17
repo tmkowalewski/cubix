@@ -95,6 +95,7 @@ struct CXSuiteSettings
     double beam_fwhm_rel = 0.03;      ///< relative beam FWHM used when a run has none (branch markers: levels within E_beam +- FWHM)
     bool apply_recoil       = true;  ///< recoil + Doppler correction of the level energies
     double flux_fwhm_tolerance = 0.05; ///< relative difference between the measured and the given beam FWHM that is flagged
+    std::string det_sums; ///< detector sums last created in the run files ("C1+C5, C3+C7, B2"), see CXSuiteDetSums.h
 };
 
 struct CXSuiteRun

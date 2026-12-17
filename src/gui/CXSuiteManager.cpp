@@ -48,6 +48,7 @@
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
 #include "CXNRFKinematics.h"
+#include "CXSuiteDetSums.h"
 #include "CXSuiteMarker.h"
 #include "CXSuiteSaveDialog.h"
 
@@ -94,7 +95,8 @@ namespace
         kM_TargetCopy,
         kM_TargetPosterior,
         kM_TargetDelete,
-        kM_FluxCorrections
+        kM_FluxCorrections,
+        kM_RunDetSums
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -1149,6 +1151,8 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
                 m->DisableEntry(kM_RunFluxOverlay);
             }
         }
+        m->AddEntry("Detector sums...", kM_RunDetSums);
+        m->AddSeparator();
         m->AddEntry("Delete run and its fits", kM_RunDelete);
         break;
     case kDetectorItem:
@@ -1232,6 +1236,7 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_FluxCorrections: EditFluxCorrections(); return;
     case kM_RunFlux: EditRunFlux(target.id); return;
     case kM_RunFluxPlot: PlotRunFlux(target.id); return;
+    case kM_RunDetSums: CreateDetectorSums(target.id); return;
     case kM_RunFluxOverlay:
         if (fMainWindow) ToggleFluxOverlay(fMainWindow->GetSelectedPad(), nullptr, target.id);
         return;
@@ -3084,6 +3089,90 @@ void CXSuiteManager::EditRunFlux(int run_id)
             run->flux = flux;
             Commit();
         });
+}
+
+void CXSuiteManager::CreateDetectorSums(int run_id)
+{
+    auto *r = fSuite->GetRun(run_id);
+    if (r == nullptr) return;
+    if (fSuite->fDetectors.empty())
+    {
+        gbash_color->WarningMessage("The suite has no detectors: add them first (Add detector...)");
+        return;
+    }
+    string registered;
+    for (auto &d : fSuite->fDetectors) registered += (registered.empty() ? "" : " ") + d.name;
+
+    TString sums = fSuite->fSettings.det_sums;
+    const TString kThisRun = Form("this run (%s)", r->name.c_str()), kAllRuns = "every run of the suite";
+    TString runs = kThisRun;
+    auto *diag   = new CXDialogBox(DialogParent(), Form("Detector sums: run %s", r->name.c_str()));
+    diag->Add(Form("Sums: '+' joins detectors, ',' separates sums (detectors: %s)", registered.c_str()), sums);
+    diag->AddCombo("Runs", runs, {kThisRun, kAllRuns});
+    Bool_t ok = kFALSE;
+    diag->Popup(&ok);
+    if (!ok || fSuite == nullptr) return;
+
+    vector<vector<string>> parsed;
+    string error;
+    if (!CXDetSums::ParseSums(sums.Data(), parsed, error))
+    {
+        gbash_color->ErrorMessage(Form("Detector sums: %s", error.c_str()));
+        return;
+    }
+    for (auto &s : parsed)
+        for (auto &d : s)
+        {
+            auto *det = fSuite->GetDetector(d);
+            if (det == nullptr)
+            {
+                gbash_color->ErrorMessage(Form("Detector sums: %s is not a detector of the suite (%s)", d.c_str(),
+                                               registered.c_str()));
+                return;
+            }
+            d = det->name; // the suite's spelling ("c1" -> "C1")
+        }
+
+    vector<CXSuiteRun *> targets;
+    if (runs == kAllRuns)
+        for (auto &run : fSuite->fRuns) targets.push_back(&run);
+    else if ((r = fSuite->GetRun(run_id)))
+        targets.push_back(r);
+
+    TString current = fMainWindow ? fMainWindow->GetCurrentFileName() : TString();
+    bool current_changed = false;
+    int n_ok = 0, n_failed = 0;
+    for (auto *run : targets)
+    {
+        if (run->files.empty())
+        {
+            gbash_color->WarningMessage(Form("Run %s has no histogram file: no sums", run->name.c_str()));
+            continue;
+        }
+        for (auto &file : run->files)
+        {
+            vector<string> written;
+            if (!CXDetSums::Create(file, parsed, written, error))
+            {
+                gbash_color->ErrorMessage(Form("Run %s, %s: %s (file not changed)", run->name.c_str(),
+                                               gSystem->BaseName(file.c_str()), error.c_str()));
+                n_failed++;
+                continue;
+            }
+            string names;
+            for (auto &w : written) names += (names.empty() ? "" : ", ") + w;
+            gbash_color->InfoMessage(Form("Run %s, %s: %s/ %s", run->name.c_str(), gSystem->BaseName(file.c_str()),
+                                          CXDetSums::kDirectory, names.c_str()));
+            n_ok++;
+            if (current == file.c_str()) current_changed = true;
+        }
+    }
+    if (n_failed) gbash_color->WarningMessage(Form("Detector sums: %d file(s) failed, %d written", n_failed, n_ok));
+    // the file list shows the new det_sums/ once the file is read again
+    if (current_changed && fMainWindow) fMainWindow->OpenFile(current);
+
+    fSuite->fSettings.det_sums = CXDetSums::FormatSums(parsed);
+    Commit();
 }
 
 void CXSuiteManager::PlotRunFlux(int run_id)

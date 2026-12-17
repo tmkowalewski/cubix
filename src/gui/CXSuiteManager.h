@@ -206,6 +206,8 @@ class CXSuiteManager : public TGVerticalFrame
     //! The suite's flux calibration changed: to the open run-flux dialogs
     void UpdateRunFluxDialogs();
     void PlotRunFlux(int run_id);
+    //! Sums the add-back spectra of chosen detectors into det_sums/ of the run's files (or of every run)
+    void CreateDetectorSums(int run_id);
     Bool_t EditDetector(const std::string &name, Bool_t is_new);
     Bool_t EditLevel(int level_id);
     Bool_t EditTransition(int transition_id);

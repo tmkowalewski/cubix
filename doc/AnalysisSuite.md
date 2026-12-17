@@ -125,6 +125,24 @@ The φ angles will be used by the polarization asymmetries in Phase 2.
 
 A detector that is still used by a fit cannot be deleted.
 
+### Detector sums
+
+Right-click a run and choose **Detector sums…** to sum the add-back spectra of any detectors of the suite into new spectra in the run's histogram file. It does what the `CreateCloverSymPairs()` macro (`CAAnalysisMacros.cpp`) does, but for the detectors you choose.
+
+| Field | Meaning |
+|---|---|
+| Sums | The sums to make. `+` joins the detectors of one sum; `,`, `;` or a blank separates sums: `C1+C5, C3+C7, B1+B5, B2, B3`. A sum can have one detector or many (`C1+C3+C5+C7`). The label lists the suite's detectors. The field starts with the sums you made last time. |
+| Runs | **this run**, or **every run of the suite**. |
+
+How it works:
+
+- Each detector is found by its y-bin label (`0: C1`) in the 2D histogram `addbackE` of any module directory of the file (`clover_cross`, `clover_back`, …). The detectors of one sum may come from different modules if their energy axes are the same (`C1+B2`).
+- Every detector must be a detector of the suite. A detector that isn't, that isn't in the file, or that is in two modules stops the whole file: nothing is written to it.
+- The sum of C1 and C5 is named `addbackE_C1+C5`, titled `C1+C5 Add-back`, and written to the folder `det_sums/` of each of the run's files. The default detector rule ([§14](#14-suite-settings-and-naming-rules)) reads `C1+C5` from that name, so fits saved from it get the right detectors.
+- The bin contents and errors are the same as the macro's.
+- Nothing else in the file is changed. Making a sum again replaces the older copy of that sum only.
+- If the file is open in the file list, the list is reloaded so `det_sums/` shows.
+
 ---
 
 ## 5. Saving fits
@@ -357,7 +375,7 @@ Fits not attached to any transition or line are listed under **Unassigned fits**
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)). The run's line in the tree and its details show its target.
+Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)), and **Detector sums…** ([§4](#detector-sums)). The run's line in the tree and its details show its target.
 
 ---
 
@@ -667,13 +685,14 @@ MySuite/
 └── fits.root      snapshot of each fit: obs<ID>_hist, obs<ID>_fit, obs<ID>_bkg, obs<ID>_peak
 ```
 
-The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `beam_shape_used`, `gamma_per_keV`, `gamma_per_keV_s` and, when the fit is used, `beam_shape_fit` (see [§12](#12-beam-flux)).
+The beam flux adds a `flux/` folder to each run's histogram file, containing `beam_shape`, `beam_shape_used`, `gamma_per_keV`, `gamma_per_keV_s` and, when the fit is used, `beam_shape_fit` (see [§12](#12-beam-flux)). **Detector sums…** adds a `det_sums/` folder with the summed add-back spectra, such as `addbackE_C1+C5` (see [§4](#detector-sums)).
 
 - `suite.json` is human-readable and written atomically: a temporary file is renamed over the old one, so a crash cannot leave a half-written file.
 - The mass is stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading).
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
-- `known_lines` lists the lines, with their `nucleus` (empty for a background/contaminant line) and `shown` flag. Each fit has a `peak_type` and a `known_line` id (−1 for none).
+- `known_lines` lists the lines, with their `nucleus` (empty for a background/contaminant line), `shown` flag and `beam_level_keV` (level the beam excites for a target cascade line, −1: ground-state decay). Each fit has a `peak_type` and a `known_line` id (−1 for none).
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
+- `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
@@ -711,6 +730,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 | Beam flux: piecewise flux calibration C(E), monitor counts and run time per run, beam shape, gammas/keV stored in the run file, FWHM check, overlay | ✅ |
 | Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
 | Beam flux corrections: *Beam flux* tree folder, MOLLY efficiency, absorbers target → MOLLY (with CSV import), live fraction, run time from run_info filled in automatically, flux in γ/s | ✅ |
+| Detector sums: add-back spectra of any detectors summed into `det_sums/` of a run's files (one run or all) | ✅ |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*
