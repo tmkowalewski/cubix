@@ -32,6 +32,7 @@
 #include "TH2D.h"
 #include "TLatex.h"
 #include "TList.h"
+#include "TObjString.h"
 #include "TStyle.h"
 #include "TSystem.h"
 #include "TTimer.h"
@@ -85,7 +86,6 @@ namespace
         kM_LineEdit,
         kM_LineToggle,
         kM_LineDelete,
-        kM_TargetAddLine,
         kM_FluxCalibration,
         kM_RunFlux,
         kM_RunFluxPlot,
@@ -96,7 +96,11 @@ namespace
         kM_TargetPosterior,
         kM_TargetDelete,
         kM_FluxCorrections,
-        kM_RunDetSums
+        kM_RunDetSums,
+        kM_NucleusAdd,
+        kM_NucleusEdit,
+        kM_NucleusDelete,
+        kM_NucleusAddLevel
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -136,10 +140,10 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     group->AddFrame(fSuiteLabel, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -5, -5, 5, 5));
 
     auto *hf = new TGHorizontalFrame(group);
-    MakeButton(hf, this, "New", "NewSuite()", "Create a new analysis suite (one per target nucleus)");
+    MakeButton(hf, this, "New", "NewSuite()", "Create a new analysis suite (its nuclei: 70Ge, 16O...)");
     MakeButton(hf, this, "Open", "OpenSuite()", "Open an analysis suite (suite.json)");
     MakeButton(hf, this, "Close", "CloseSuite()", "Close the analysis suite");
-    MakeButton(hf, this, "Settings", "EditSettings()", "Nucleus, mass, naming rules, recoil correction");
+    MakeButton(hf, this, "Settings", "EditSettings()", "Naming rules, tolerances, recoil correction");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 0, 5));
 
     // ---- contents
@@ -151,8 +155,9 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     hf = new TGHorizontalFrame(group);
     MakeButton(hf, this, "+ Run", "AddRun()", "Add a beam-energy run");
     MakeButton(hf, this, "+ Detector", "AddDetector()", "Add a detector and its position");
-    MakeButton(hf, this, "+ Level", "AddLevel()", "Add a level to the level scheme");
-    MakeButton(hf, this, "+ Line", "AddKnownLine()", "Add a background/contaminant line (room background, contamination, calibration source...)");
+    MakeButton(hf, this, "+ Nucleus", "AddNucleus()", "Add a nucleus with its own level scheme (70Ge, 16O, 11B...)");
+    MakeButton(hf, this, "+ Level", "AddLevel()", "Add a level to the level scheme of a nucleus");
+    MakeButton(hf, this, "+ Line", "AddKnownLine()", "Add a background line (room background, calibration source...)");
     MakeButton(hf, this, "+ Target", "AddTarget()", "Add a target: mass, diameter, composition -> areal density");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
 
@@ -182,9 +187,9 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     fMarkEscapes      = new TGCheckButton(hf, "SE/DE");
     fMarkLines        = new TGCheckButton(hf, "Lines");
     fMarkAuto         = new TGCheckButton(hf, "Auto");
-    fMarkTransitions->SetToolTipText("Expected position of the transitions for the detectors of the histogram");
+    fMarkTransitions->SetToolTipText("Expected position of the transitions of the nuclei in the run's target, for the detectors of the histogram");
     fMarkEscapes->SetToolTipText("Also mark the single- and double-escape peaks of the transitions already identified (with a full-energy fit)");
-    fMarkLines->SetToolTipText("Mark the background/contaminant lines and the lines of the nuclei of the run's target (hidden lines are not marked)");
+    fMarkLines->SetToolTipText("Mark the background lines (hidden lines are not marked)");
     fMarkAuto->SetToolTipText("Mark each 1D histogram when it is drawn");
     fMarkTransitions->SetState(kButtonDown);
     fMarkLines->SetState(kButtonDown);
@@ -226,15 +231,19 @@ CXSuiteManager::CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UI
     group->SetTitlePos(TGGroupFrame::kLeft);
     AddFrame(group, new TGLayoutHints(kLHintsBottom | kLHintsLeft | kLHintsExpandX, 3, 3, 0, 0));
 
-    hf           = new TGHorizontalFrame(group);
+    hf               = new TGHorizontalFrame(group);
+    fCoverageNucleus = new TGComboBox(hf);
+    fCoverageNucleus->Resize(90, 22);
+    hf->AddFrame(fCoverageNucleus, new TGLayoutHints(kLHintsCenterY | kLHintsLeft, 2, 2, 0, 0));
     fCoverageRun = new TGComboBox(hf);
-    fCoverageRun->Resize(180, 22);
+    fCoverageRun->Resize(150, 22);
     hf->AddFrame(fCoverageRun, new TGLayoutHints(kLHintsCenterY | kLHintsLeft | kLHintsExpandX, 2, 2, 0, 0));
     MakeButton(hf, this, "Draw", "DrawCoverage()",
                "Transitions versus runs (number of detector groups with a fit),\n"
                "or versus detector groups for one run (number of fits)");
     group->AddFrame(hf, new TGLayoutHints(kLHintsTop | kLHintsLeft | kLHintsExpandX, -10, -10, 5, 5));
     FillCoverageRuns();
+    FillCoverageNuclei();
     FillBranchLevels();
 }
 
@@ -308,7 +317,10 @@ Bool_t CXSuiteManager::Confirm(const TString &title, const TString &message)
 
 void CXSuiteManager::UpdateLabels()
 {
-    TString name = fSuite ? TString::Format("%s (%s)", fSuite->fName.c_str(), fSuite->fNucleus.c_str()) : TString("");
+    TString nuclei;
+    if (fSuite)
+        for (auto &n : fSuite->fNuclei) nuclei += (nuclei.IsNull() ? "" : ", ") + TString(n.name.c_str());
+    TString name = fSuite ? TString::Format("%s (%s)", fSuite->fName.c_str(), nuclei.Data()) : TString("");
     fSuiteLabel->SetText(fSuite ? Form("Active: %s", name.Data()) : "No suite open");
     fSuiteLabel->SetTextColor(fSuite ? CXgreen : CXblack);
     if (fMainWindow && fMainWindow->GetHist1DPlayer()) fMainWindow->GetHist1DPlayer()->SetSuiteLabel(name);
@@ -346,6 +358,7 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
     CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
+    fENSDFCache.clear();
     // runs without a run time: from run_info of their file (saved with the next change of the suite)
     if (int n = fSuite->FillRunTimes()) gbash_color->InfoMessage(Form("Run time read from run_info for %d run(s)", n));
     fRefs.clear();
@@ -354,12 +367,34 @@ Bool_t CXSuiteManager::LoadSuite(const char *path)
 
     UpdateLabels();
     FillCoverageRuns();
+    FillCoverageNuclei();
     FillBranchLevels();
     RefreshTree();
     ShowDetails(TreeRef());
     gbash_color->InfoMessage(Form("Analysis suite opened: %s", fSuite->GetJSONFileName().c_str()));
+    if (!fSuite->fBackupFile.empty())
+        gbash_color->InfoMessage(Form("Suite written in an older format: converted, the original file is kept as %s",
+                                      fSuite->fBackupFile.c_str()));
+    MigrateTargetLines();
+    if (!fSuite->fBackupFile.empty() && fSuite->fLoadedFormat < 2)
+    {
+        // converted from an older format: written at once in the current one
+        string serr;
+        if (!fSuite->Save(serr)) gbash_color->ErrorMessage(Form("Converted suite not saved: %s", serr.c_str()));
+    }
     RememberSuite(fSuite->GetJSONFileName());
     return true;
+}
+
+void CXSuiteManager::MigrateTargetLines()
+{
+    if (fSuite == nullptr || !fSuite->HasTargetLines()) return;
+    vector<string> report;
+    fSuite->MigrateTargetLines([this](const string &n) { return ENSDFLevels(n); }, report);
+    for (auto &r : report) gbash_color->InfoMessage(Form("Target lines -> nuclei: %s", r.c_str()));
+    UpdateLabels();
+    FillCoverageNuclei();
+    Commit();
 }
 
 Bool_t CXSuiteManager::LoadLastSuite()
@@ -381,20 +416,17 @@ void CXSuiteManager::NewSuite()
 {
     TString name    = "";
     TString parent  = gSystem->WorkingDirectory();
-    TString nucleus = "";
-    TString mass    = "";
+    TString nuclei_text = "";
 
     auto *diag = new CXDialogBox(DialogParent(), "New analysis suite");
     diag->Add("Suite name (name of its folder)", name);
     diag->Add("Parent folder", parent);
-    diag->Add("Target nucleus (ex: 70Ge)", nucleus);
-    diag->Add("Nuclear mass in u (empty: from the nucleus)", mass);
+    diag->Add("Nuclei (ex: 70Ge, 16O; more later with + Nucleus)", nuclei_text);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
     if (!ok) return;
 
     name = name.Strip(TString::kBoth);
-    nucleus = nucleus.Strip(TString::kBoth);
     if (name.IsNull() || name.Contains("/"))
     {
         gbash_color->ErrorMessage("Invalid suite name");
@@ -402,30 +434,29 @@ void CXSuiteManager::NewSuite()
     }
     gSystem->ExpandPathName(parent);
 
-    double M      = 0.;
-    bool from_db  = false;
-    if (!mass.Strip(TString::kBoth).IsNull())
+    // masses from the tkn database (editable later: right click a nucleus)
+    vector<pair<string, double>> nuclei;
+    TString masses;
+    std::unique_ptr<TObjArray> tokens(nuclei_text.Tokenize(", ;"));
+    if (fMainWindow) fMainWindow->pause_db_loading(true);
+    for (TObject *o : *tokens)
     {
-        if (!ParseDouble(mass, M) || M <= 0.)
+        string nuc = CXAnalysisSuite::NormalizeNucleus(static_cast<TObjString *>(o)->GetString().Data());
+        if (nuc.empty())
         {
-            gbash_color->ErrorMessage("Invalid nuclear mass");
+            gbash_color->ErrorMessage(Form("Nucleus '%s' not understood: give it as 70Ge", static_cast<TObjString *>(o)->GetString().Data()));
+            if (fMainWindow) fMainWindow->pause_db_loading(false);
             return;
         }
-        M = CXAnalysisSuite::MassFromU(M);
-    } else
-    {
-        if (fMainWindow) fMainWindow->pause_db_loading(true);
-        M = CXAnalysisSuite::NuclearMassFromSymbol(nucleus.Data(), from_db);
-        if (fMainWindow) fMainWindow->pause_db_loading(false);
-        if (M <= 0.)
-        {
-            gbash_color->ErrorMessage("Cannot deduce the mass from the nucleus name: give the mass in u");
-            return;
-        }
+        bool from_db = false;
+        double M     = CXAnalysisSuite::NuclearMassFromSymbol(nuc, from_db);
+        nuclei.emplace_back(nuc, M);
+        masses += Form("%s%s M = %.7f u%s", masses.IsNull() ? "" : ", ", nuc.c_str(), CXAnalysisSuite::MassToU(M), from_db ? "" : " (A x u)");
     }
+    if (fMainWindow) fMainWindow->pause_db_loading(false);
 
     string error;
-    CXAnalysisSuite *suite = CXAnalysisSuite::Create(parent.Data(), name.Data(), nucleus.Data(), M, error);
+    CXAnalysisSuite *suite = CXAnalysisSuite::Create(parent.Data(), name.Data(), nuclei, error);
     if (suite == nullptr)
     {
         gbash_color->ErrorMessage(Form("Analysis suite not created: %s", error.c_str()));
@@ -434,18 +465,31 @@ void CXSuiteManager::NewSuite()
     CloseFluxDialogs();
     delete fSuite;
     fSuite = suite;
+    fENSDFCache.clear();
+    // the ground states take their J^pi from ENSDF
+    for (auto &n : fSuite->fNuclei)
+        for (auto &e : ENSDFLevels(n.name))
+            if (e.energy == 0.)
+                for (int lid : fSuite->GetLevelsOfNucleus(n.name))
+                    if (auto *l = fSuite->GetLevel(lid); l->energy == 0. && l->jpi.empty())
+                    {
+                        l->jpi          = e.jpi;
+                        l->ensdf_energy = 0.;
+                    }
+    string serr;
+    fSuite->Save(serr);
     fRefs.clear();
     fSelected = TreeRef();
     while (TGListTreeItem *it = fTree->GetFirstItem()) fTree->DeleteItem(it);
 
     UpdateLabels();
     FillCoverageRuns();
+    FillCoverageNuclei();
     FillBranchLevels();
     RefreshTree();
     RememberSuite(fSuite->GetJSONFileName());
-    gbash_color->InfoMessage(Form("Analysis suite created: %s (nuclear mass M = %.7f u%s)", fSuite->GetJSONFileName().c_str(),
-                                  CXAnalysisSuite::MassToU(M),
-                                  mass.Strip(TString::kBoth).IsNull() ? (from_db ? ", from the tkn database" : ", A x u") : ""));
+    gbash_color->InfoMessage(Form("Analysis suite created: %s%s%s", fSuite->GetJSONFileName().c_str(), masses.IsNull() ? "" : ": ",
+                                  masses.Data()));
 }
 
 void CXSuiteManager::OpenSuite()
@@ -487,6 +531,7 @@ Bool_t CXSuiteManager::Commit()
     if (!ok) gbash_color->ErrorMessage(Form("Analysis suite not saved: %s", error.c_str()));
     RefreshTree();
     FillCoverageRuns();
+    FillCoverageNuclei();
     FillBranchLevels();
     ShowDetails(fSelected);
     return ok;
@@ -501,9 +546,6 @@ void CXSuiteManager::EditSettings()
     }
     auto &s = fSuite->fSettings;
 
-    TString nucleus   = fSuite->fNucleus;
-    TString mass      = Form("%.7f", CXAnalysisSuite::MassToU(fSuite->fMass));
-    TString mass_ini  = mass;
     TString field     = s.detector_field_regex;
     TString token     = s.detector_token_regex;
     TString beam      = s.beam_energy_regex;
@@ -516,8 +558,6 @@ void CXSuiteManager::EditSettings()
     TString notes     = fSuite->fNotes;
 
     auto *diag = new CXDialogBox(DialogParent(), "Analysis suite settings");
-    diag->Add("Target nucleus", nucleus);
-    diag->Add("Nuclear mass M (u)", mass);
     diag->Add("Detector part of the histogram name (regex, group 1)", field);
     diag->Add("Detector names in that part (regex)", token);
     diag->Add("Beam energy in the file name (regex, group 1)", beam);
@@ -543,36 +583,14 @@ void CXSuiteManager::EditSettings()
             return;
         }
     }
-    double M = fSuite->fMass, u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth, bf = 100. * s.beam_fwhm_rel;
+    double u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth, bf = 100. * s.beam_fwhm_rel;
     double ft = 100. * s.flux_fwhm_tolerance;
-    if (mass != mass_ini)
-    {
-        if (!ParseDouble(mass, M) || M <= 0.)
-        {
-            gbash_color->ErrorMessage("Invalid nuclear mass, nothing changed");
-            return;
-        }
-        M = CXAnalysisSuite::MassFromU(M);
-    }
     if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0. || !ParseDouble(beamfwhm, bf) || bf <= 0. ||
         !ParseDouble(fluxtol, ft) || ft <= 0.)
     {
         gbash_color->ErrorMessage("Invalid number in the settings, nothing changed");
         return;
     }
-    nucleus = nucleus.Strip(TString::kBoth);
-    if (nucleus != fSuite->fNucleus.c_str() && mass == mass_ini)
-    {
-        // new nucleus, mass untouched: take the mass of the new nucleus
-        bool from_db = false;
-        if (fMainWindow) fMainWindow->pause_db_loading(true);
-        double newM = CXAnalysisSuite::NuclearMassFromSymbol(nucleus.Data(), from_db);
-        if (fMainWindow) fMainWindow->pause_db_loading(false);
-        if (newM > 0.) M = newM;
-    }
-
-    fSuite->fNucleus        = nucleus.Data();
-    fSuite->fMass           = M;
     fSuite->fNotes          = notes.Data();
     s.detector_field_regex  = field.Data();
     s.detector_token_regex  = token.Data();
@@ -615,12 +633,16 @@ TGListTreeItem *CXSuiteManager::AddTreeItem(TGListTreeItem *parent, const TStrin
     return item;
 }
 
-vector<int> CXSuiteManager::SortedLevels()
+vector<int> CXSuiteManager::SortedLevels(const string &nucleus)
 {
     vector<int> ids;
     if (fSuite == nullptr) return ids;
-    for (auto &l : fSuite->fLevels) ids.push_back(l.id);
-    sort(ids.begin(), ids.end(), [this](int a, int b) { return fSuite->GetLevel(a)->energy < fSuite->GetLevel(b)->energy; });
+    if (!nucleus.empty()) return fSuite->GetLevelsOfNucleus(nucleus);
+    for (auto &n : fSuite->fNuclei)
+        for (int lid : fSuite->GetLevelsOfNucleus(n.name)) ids.push_back(lid);
+    // levels of a nucleus that is not in the list (should not happen): at the end
+    for (auto &l : fSuite->fLevels)
+        if (find(ids.begin(), ids.end(), l.id) == ids.end()) ids.push_back(l.id);
     return ids;
 }
 
@@ -643,7 +665,8 @@ void CXSuiteManager::RefreshTree()
         if (open.empty())
         {
             open.insert(make(kSuiteItem).Key());
-            open.insert(make(kLevelsFolder).Key());
+            open.insert(make(kNucleiFolder).Key());
+            for (auto &n : fSuite->fNuclei) open.insert(make(kNucleusItem, -1, n.name).Key());
             open.insert(make(kUnassignedFolder).Key());
         }
 
@@ -657,8 +680,9 @@ void CXSuiteManager::RefreshTree()
             return s;
         };
 
-        TGListTreeItem *root = AddTreeItem(nullptr, Form("%s  [%s]", fSuite->fName.c_str(), fSuite->fNucleus.c_str()),
-                                           make(kSuiteItem), open);
+        TString nuclei;
+        for (auto &n : fSuite->fNuclei) nuclei += (nuclei.IsNull() ? "" : ", ") + TString(n.name.c_str());
+        TGListTreeItem *root = AddTreeItem(nullptr, Form("%s  [%s]", fSuite->fName.c_str(), nuclei.Data()), make(kSuiteItem), open);
 
         // runs
         TGListTreeItem *folder = AddTreeItem(root, Form("Runs (%zu)", fSuite->fRuns.size()), make(kRunsFolder), open);
@@ -683,22 +707,24 @@ void CXSuiteManager::RefreshTree()
             TString text    = Form("%s  %s keV  [%s]", k->name.c_str(), FormatValue(k->energy, k->energy_err, 3).Data(), k->kind.c_str());
             if (!obs.empty()) text += Form("  (%zu fits)", obs.size());
             if (!k->shown) text += "  [hidden]";
+            if (!k->nucleus.empty()) text += Form("  [line of %s: not moved to the nucleus yet (no ENSDF levels)]", k->nucleus.c_str());
             TGListTreeItem *kitem = AddTreeItem(parent, text, make(kKnownLineItem, kid), open, "arrow_right.xpm");
             for (int oid : obs) AddTreeItem(kitem, obsLabel(*fSuite->GetObservation(oid), false), make(kObservationItem, oid), open, "h1_t.xpm");
         };
 
-        // targets, with the lines of their nuclei
+        // targets, with the nuclei of the suite they hold
         folder = AddTreeItem(root, Form("Targets (%zu)", fSuite->fTargets.size()), make(kTargetsFolder), open);
         for (auto &t : fSuite->fTargets)
         {
             TString text = Form("%s   (%s", t.name.c_str(), t.Formula().c_str());
             if (t.result.computed)
                 text += Form(", %s: %s /mm2", t.result.isotope.c_str(), CXTarget::FormatValue(t.result.mean, t.result.sd).c_str());
+            TString held;
+            for (auto &n : fSuite->fNuclei)
+                if (CXAnalysisSuite::TargetIsotopePercent(t, n.name) != 0.) held += (held.IsNull() ? "" : ", ") + TString(n.name.c_str());
+            if (!held.IsNull()) text += Form("; nuclei %s", held.Data());
             text += ")";
-            TGListTreeItem *titem = AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
-            for (int kid : lines)
-                if (auto *k = fSuite->GetKnownLine(kid); !k->nucleus.empty() && CXAnalysisSuite::TargetHoldsNucleus(t, k->nucleus))
-                    addLine(titem, kid);
+            AddTreeItem(folder, text, make(kTargetItem, t.id), open, "bld_radiobutton.xpm");
         }
 
         // beam flux: calibration and corrections
@@ -727,17 +753,25 @@ void CXSuiteManager::RefreshTree()
             AddTreeItem(folder, Form("%s   theta %.1f  phi %.1f", d.name.c_str(), d.theta, d.phi),
                         make(kDetectorItem, -1, d.name), open, "bld_radiobutton.xpm");
 
-        // level scheme
-        folder = AddTreeItem(root, Form("Level scheme (%zu levels, %zu transitions)", fSuite->fLevels.size(), fSuite->fTransitions.size()),
-                             make(kLevelsFolder), open);
-        for (int lid : SortedLevels())
+        // nuclei, each with its level scheme
+        folder = AddTreeItem(root, Form("Nuclei (%zu)", fSuite->fNuclei.size()), make(kNucleiFolder), open);
+        for (auto &n : fSuite->fNuclei)
+        {
+        vector<int> nlevels = SortedLevels(n.name);
+        size_t ntr = 0;
+        for (auto &t : fSuite->fTransitions)
+            if (fSuite->TransitionNucleus(t.id) == n.name) ntr++;
+        TGListTreeItem *nitem = AddTreeItem(folder, Form("%s   (M = %.6f u, %zu levels, %zu transitions)", n.name.c_str(),
+                                                         CXAnalysisSuite::MassToU(n.mass), nlevels.size(), ntr),
+                                            make(kNucleusItem, -1, n.name), open, "levelscheme_t.png");
+        for (int lid : nlevels)
         {
             auto *l = fSuite->GetLevel(lid);
             TString text = Form("%s keV", l->energy == 0. && l->energy_err == 0. ? "0" : FormatValue(l->energy, l->energy_err).Data());
             if (!l->jpi.empty()) text += Form("  %s", l->jpi.c_str());
             if (l->tentative) text += "  (tentative)";
             if (l->energy_mode != "transition" && l->energy != 0.) text += "  [manual energy]";
-            TGListTreeItem *litem = AddTreeItem(folder, text, make(kLevelItem, lid), open, "levelscheme_t.png");
+            TGListTreeItem *litem = AddTreeItem(nitem, text, make(kLevelItem, lid), open, "levelscheme_t.png");
 
             vector<int> trs = fSuite->GetTransitionsFromLevel(lid);
             sort(trs.begin(), trs.end(), [this](int a, int b) {
@@ -766,13 +800,11 @@ void CXSuiteManager::RefreshTree()
                 }
             }
         }
+        }
 
-        // background/contaminant lines; a line of a nucleus that no target holds is kept here, not to be lost
-        vector<int> background;
-        for (int kid : lines)
-            if (fSuite->TargetsOfLine(*fSuite->GetKnownLine(kid)).empty()) background.push_back(kid);
-        folder = AddTreeItem(root, Form("Background/Contaminant Lines (%zu)", background.size()), make(kKnownLinesFolder), open);
-        for (int kid : background) addLine(folder, kid);
+        // background lines (and format-1 target lines not moved to their nucleus yet)
+        folder = AddTreeItem(root, Form("Background Lines (%zu)", lines.size()), make(kKnownLinesFolder), open);
+        for (int kid : lines) addLine(folder, kid);
 
         // unassigned fits
         vector<int> unassigned;
@@ -804,6 +836,22 @@ void CXSuiteManager::FillCoverageRuns()
     fCoverageRun->Select(found && previous > 0 ? previous : 0, kFALSE);
 }
 
+void CXSuiteManager::FillCoverageNuclei()
+{
+    if (fCoverageNucleus == nullptr) return;
+    TString previous = fCoverageNucleus->GetSelectedEntry() ? fCoverageNucleus->GetSelectedEntry()->GetTitle() : "";
+    fCoverageNucleus->RemoveAll();
+    fCoverageNucleus->AddEntry("All nuclei", 0);
+    int sel = 0;
+    if (fSuite)
+        for (size_t i = 0; i < fSuite->fNuclei.size(); i++)
+        {
+            fCoverageNucleus->AddEntry(fSuite->fNuclei[i].name.c_str(), i + 1);
+            if (previous == fSuite->fNuclei[i].name.c_str()) sel = i + 1;
+        }
+    fCoverageNucleus->Select(sel, kFALSE);
+}
+
 void CXSuiteManager::FillBranchLevels()
 {
     if (fBranchLevel == nullptr) return;
@@ -816,7 +864,7 @@ void CXSuiteManager::FillBranchLevels()
         {
             auto *l = fSuite->GetLevel(lid);
             if (l->energy <= 0.) continue; // the ground state does not decay
-            fBranchLevel->AddEntry(Form("level %.1f keV %s", l->energy, l->jpi.c_str()), lid + 1);
+            fBranchLevel->AddEntry(Form("%s level %.1f keV %s", l->nucleus.c_str(), l->energy, l->jpi.c_str()), lid + 1);
             if (lid + 1 == previous) found = true;
         }
     fBranchLevel->Select(found && previous > 0 ? previous : 0, kFALSE);
@@ -830,7 +878,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
     if (fSuite == nullptr)
     {
         s << "No analysis suite open.\n\n"
-          << "New: create a suite (one per target nucleus).\n"
+          << "New: create a suite (its nuclei: 70Ge, 16O...).\n"
           << "Open: open an existing suite.json.\n\n"
           << "With a suite open, 'Save fit result' in the 1D player\n"
           << "saves the fitted peaks in the suite.";
@@ -859,6 +907,38 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         } else
             s << "Target: not set (Edit run...)\n";
         s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor, fSuite->fFluxCalibration.reference);
+        break;
+    }
+    case kNucleiFolder:
+        s << "Nuclei of the suite, each with its own level scheme.\n"
+          << "Markers, suggestions and new transitions only use the nuclei of the run's target\n"
+          << "(isotope abundance > 0, given or natural); runs without a target use every nucleus.\n\n";
+        for (auto &n : fSuite->fNuclei)
+        {
+            s << "  " << n.name << ": in targets";
+            int k = 0;
+            for (auto &t : fSuite->fTargets)
+                if (double p = CXAnalysisSuite::TargetIsotopePercent(t, n.name); p != 0.)
+                    s << (k++ ? ", " : " ") << t.name << (p > 0. ? Form(" (%.3g %%)", p) : "");
+            if (k == 0) s << " none";
+            s << "\n";
+        }
+        break;
+    case kNucleusItem:
+    {
+        auto *n = fSuite->GetNucleus(ref.name);
+        if (!n) break;
+        s << "Nucleus " << n->name << "\nM = " << Form("%.7f", CXAnalysisSuite::MassToU(n->mass)) << " u (M c2 = " << Form("%.3f", n->mass)
+          << " keV)\n"
+          << fSuite->GetLevelsOfNucleus(n->name).size() << " levels, " << ENSDFLevels(n->name).size() << " ENSDF adopted levels\n";
+        s << "Targets holding it:";
+        int k = 0;
+        for (auto &t : fSuite->fTargets)
+            if (double p = CXAnalysisSuite::TargetIsotopePercent(t, n->name); p != 0.)
+                s << (k++ ? ", " : " ") << t.name << (p > 0. ? Form(" (%.3g %%)", p) : "");
+        if (k == 0) s << " none (only runs without a target show its markers)";
+        s << "\n";
+        if (!n->notes.empty()) s << "Notes: " << n->notes << "\n";
         break;
     }
     case kTargetItem:
@@ -911,7 +991,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
     {
         auto *l = fSuite->GetLevel(ref.id);
         if (!l) break;
-        s << "Level #" << l->id << ": " << FormatValue(l->energy, l->energy_err) << " keV";
+        s << "Level #" << l->id << " of " << l->nucleus << ": " << FormatValue(l->energy, l->energy_err) << " keV";
         if (!l->jpi.empty()) s << "  J^pi = " << l->jpi;
         if (l->tentative) s << " (tentative)";
         s << "\nEnergy source: ";
@@ -995,11 +1075,8 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         if (!o->fit.workspace.empty()) s << "Workspace: " << o->fit.workspace << "\n";
         if (auto *k = fSuite->GetKnownLine(o->known_line_id); k && !fSuite->GetTransition(o->transition_id))
         {
-            double ek = fSuite->ExpectedLineEnergy(*k, o->detectors);
-            s << "Line " << FormatValue(k->energy, k->energy_err, 3) << " keV"
-              << (k->nucleus.empty() ? string() : string(Form(" (expected %.2f keV for %s)", ek, CXAnalysisSuite::GroupName(o->detectors).c_str())))
-              << ": E + escape - expected = "
-              << FormatValue(o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - ek, o->peak.centroid_err) << " keV\n";
+            s << "Line " << FormatValue(k->energy, k->energy_err, 3) << " keV: E + escape - line = "
+              << FormatValue(o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - k->energy, o->peak.centroid_err) << " keV\n";
         }
         if (!o->notes.empty()) s << "Notes: " << o->notes << "\n";
         break;
@@ -1010,36 +1087,16 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         if (!k) break;
         s << "Line " << k->name << ": " << FormatValue(k->energy, k->energy_err, 3) << " keV  [" << k->kind << "]"
           << (k->shown ? "" : "  [hidden: not marked]") << "\n";
-        if (k->nucleus.empty())
-            s << "Background/contaminant line: marked in every run\n";
-        else
-        {
-            vector<int> targets = fSuite->TargetsOfLine(*k);
-            s << "Line of " << k->nucleus << ": marked in the runs whose target holds it";
-            if (targets.empty()) s << " (no target holds it: only in runs without a target)";
-            else
-            {
-                s << " (targets:";
-                for (int tid : targets) s << " " << fSuite->GetTarget(tid)->name;
-                s << ")";
-            }
-            s << "\n";
-        }
+        s << "Background line (emitted at rest): marked in every run\n";
         if (!k->nucleus.empty())
-        {
-            s << "Emitted by " << k->nucleus << " nuclei excited by the beam: recoil + Doppler shifted ("
-              << (k->beam_level < 0. ? string("ground-state decay of the excited level")
-                                     : string(Form("the beam excites the %.1f keV level", k->beam_level)))
-              << (fSuite->fSettings.apply_recoil ? "" : "; correction off in the settings") << ")\n";
-            for (auto &d : fSuite->fDetectors)
-                s << "  expected in " << d.name << " (theta " << d.theta << " deg): " << Form("%.2f", fSuite->ExpectedLineEnergy(*k, {d.name})) << " keV\n";
-        }
+            s << "Line of " << k->nucleus << " from an older suite, not moved to the level scheme of " << k->nucleus
+              << " (no ENSDF levels found for it when the suite was opened)\n";
         s << "Fits (position + escape energy - expected energy):\n";
         double sw = 0., swx = 0.;
         for (int oid : fSuite->GetObservationsOfKnownLine(k->id))
         {
             auto *o   = fSuite->GetObservation(oid);
-            double d  = o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - fSuite->ExpectedLineEnergy(*k, o->detectors);
+            double d  = o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - k->energy;
             double de = sqrt(o->peak.centroid_err * o->peak.centroid_err + k->energy_err * k->energy_err);
             string tag = CXAnalysisSuite::PeakTypeTag(o->peak_type);
             s << "  #" << o->id << (tag.empty() ? "" : " [" + tag + "]") << " " << fSuite->RunLabel(o->run_id) << " "
@@ -1056,10 +1113,11 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
     }
     default:
     {
-        s << "Suite " << fSuite->fName << " (" << fSuite->fNucleus << ")\n"
-          << "Nuclear mass M = " << Form("%.7f", CXAnalysisSuite::MassToU(fSuite->fMass)) << " u  (M c2 = "
-          << Form("%.3f", fSuite->fMass) << " keV)\n"
-          << "Folder: " << fSuite->fDirectory << "\n"
+        s << "Suite " << fSuite->fName << "\nNuclei:\n";
+        for (auto &n : fSuite->fNuclei)
+            s << "  " << n.name << ": M = " << Form("%.7f", CXAnalysisSuite::MassToU(n.mass)) << " u (M c2 = " << Form("%.3f", n.mass)
+              << " keV), " << fSuite->GetLevelsOfNucleus(n.name).size() << " levels\n";
+        s << "Folder: " << fSuite->fDirectory << "\n"
           << fSuite->fRuns.size() << " runs, " << fSuite->fDetectors.size() << " detectors, " << fSuite->fLevels.size()
           << " levels, " << fSuite->fTransitions.size() << " transitions, " << fSuite->fObservations.size() << " fits\n"
           << "Recoil + Doppler correction: " << (fSuite->fSettings.apply_recoil ? "on" : "off") << "\n"
@@ -1117,6 +1175,7 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         m->AddEntry("Settings...", kM_SuiteSettings);
         m->AddEntry("Add run...", kM_AddRun);
         m->AddEntry("Add detector...", kM_AddDetector);
+        m->AddEntry("Add nucleus...", kM_NucleusAdd);
         m->AddEntry("Add level...", kM_AddLevel);
         m->AddEntry("Add target...", kM_TargetAdd);
         m->AddEntry("Flux calibration...", kM_FluxCalibration);
@@ -1136,14 +1195,23 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
     case kTargetItem:
         m->AddEntry("Edit target...", kM_TargetEdit);
         m->AddEntry("Duplicate target...", kM_TargetCopy);
-        m->AddEntry("Add line of this target...", kM_TargetAddLine);
         m->AddEntry("Plot areal density posterior", kM_TargetPosterior);
         m->AddSeparator();
         m->AddEntry("Delete target", kM_TargetDelete);
         break;
     case kLevelsFolder: m->AddEntry("Add level...", kM_AddLevel); break;
+    case kNucleiFolder:
+        m->AddEntry("Add nucleus...", kM_NucleusAdd);
+        m->AddEntry("Add level...", kM_AddLevel);
+        break;
+    case kNucleusItem:
+        m->AddEntry(Form("Add level of %s...", ref->name.c_str()), kM_NucleusAddLevel);
+        m->AddEntry("Edit nucleus...", kM_NucleusEdit);
+        m->AddSeparator();
+        m->AddEntry(Form("Delete %s and its level scheme", ref->name.c_str()), kM_NucleusDelete);
+        break;
     case kKnownLinesFolder:
-        m->AddEntry("Add background/contaminant line...", kM_LineAdd);
+        m->AddEntry("Add background line...", kM_LineAdd);
         m->AddEntry("Add the common background lines", kM_LineCommon);
         break;
     case kKnownLineItem:
@@ -1401,9 +1469,32 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
             Commit();
         }
         return;
-    case kM_TargetAddLine:
-        if (auto *t = fSuite->GetTarget(target.id))
-            if (NewKnownLineDialog(0., t->isotope.empty() && !t->elements.empty() ? t->elements[0].symbol : t->isotope) >= 0) Commit();
+    case kM_NucleusAdd: AddNucleus(); return;
+    case kM_NucleusAddLevel: AddLevelTo(target.name); return;
+    case kM_NucleusEdit:
+        if (EditNucleus(target.name)) Commit();
+        return;
+    case kM_NucleusDelete:
+        if (fSuite->GetNucleus(target.name))
+        {
+            if (fSuite->fNuclei.size() == 1)
+            {
+                gbash_color->WarningMessage("The last nucleus of the suite cannot be deleted");
+                return;
+            }
+            vector<int> lv = fSuite->GetLevelsOfNucleus(target.name);
+            size_t nobs = 0;
+            for (auto &o : fSuite->fObservations)
+                if (o.transition_id >= 0 && fSuite->TransitionNucleus(o.transition_id) == target.name) nobs++;
+            if (Confirm("Delete nucleus", Form("Delete the nucleus %s, its %zu level(s) and their transitions?\n%zu fit(s) become unassigned.",
+                                               target.name.c_str(), lv.size(), nobs)))
+            {
+                fSuite->RemoveNucleus(target.name);
+                fENSDFCache.erase(target.name);
+                UpdateLabels();
+                Commit();
+            }
+        }
         return;
     case kM_LineDelete:
         if (auto *k = fSuite->GetKnownLine(target.id))
@@ -1468,8 +1559,8 @@ Bool_t CXSuiteManager::EditTarget(int target_id, int copy_from)
     } else
     {
         target_id = -1;
-        // the suite nucleus as the isotope of interest
-        t.isotope = fSuite->fNucleus;
+        // the first nucleus of the suite as the isotope of interest
+        if (!fSuite->fNuclei.empty()) t.isotope = fSuite->fNuclei.front().name;
     }
     vector<string> taken;
     for (auto &o : fSuite->fTargets)
@@ -1477,12 +1568,114 @@ Bool_t CXSuiteManager::EditTarget(int target_id, int copy_from)
     Bool_t ok = kFALSE;
     new CXTargetDialog(DialogParent(), &t, taken, &ok);
     if (!ok) return kFALSE;
+    int id = -1;
     if (auto *old = fSuite->GetTarget(target_id))
     {
         t.id = old->id;
         *old = t;
+        id   = t.id;
     } else
-        fSuite->AddTarget(t);
+        id = fSuite->AddTarget(t).id;
+    OfferTargetNuclei(id);
+    return kTRUE;
+}
+
+void CXSuiteManager::OfferTargetNuclei(int target_id)
+{
+    auto *t = fSuite->GetTarget(target_id);
+    if (t == nullptr) return;
+    if (fMainWindow) fMainWindow->pause_db_loading(true);
+    vector<pair<string, double>> isotopes = CXAnalysisSuite::TargetIsotopes(*t, 1.);
+    if (fMainWindow) fMainWindow->pause_db_loading(false);
+    vector<pair<string, double>> missing;
+    for (auto &iso : isotopes)
+        if (fSuite->GetNucleus(iso.first) == nullptr) missing.push_back(iso);
+    if (missing.empty()) return;
+
+    vector<TString> answers(missing.size(), "yes");
+    auto *diag = new CXDialogBox(DialogParent(), "Nuclei of the target");
+    for (size_t i = 0; i < missing.size(); i++)
+        diag->AddCombo(Form("Add the nucleus %s (%.3g %% of its element in the target)?", missing[i].first.c_str(), missing[i].second), answers[i],
+                       {"yes", "no"});
+    Bool_t ok = kFALSE;
+    diag->Popup(&ok);
+    if (!ok) return;
+    for (size_t i = 0; i < missing.size(); i++)
+        if (answers[i] == "yes") AddNucleusNamed(missing[i].first);
+    UpdateLabels();
+    FillCoverageNuclei();
+}
+
+string CXSuiteManager::AddNucleusNamed(const string &name_in)
+{
+    string name = CXAnalysisSuite::NormalizeNucleus(name_in);
+    if (name.empty() || fSuite->GetNucleus(name)) return "";
+    bool from_db = false;
+    if (fMainWindow) fMainWindow->pause_db_loading(true);
+    double M = CXAnalysisSuite::NuclearMassFromSymbol(name, from_db);
+    if (fMainWindow) fMainWindow->pause_db_loading(false);
+    string gs_jpi;
+    for (auto &e : ENSDFLevels(name))
+        if (e.energy == 0.) gs_jpi = e.jpi;
+    auto &n = fSuite->AddNucleus(name, M, gs_jpi);
+    for (int lid : fSuite->GetLevelsOfNucleus(n.name))
+        if (auto *l = fSuite->GetLevel(lid); l->energy == 0. && !gs_jpi.empty()) l->ensdf_energy = 0.;
+    gbash_color->InfoMessage(Form("Nucleus %s added: M = %.7f u%s, ground state %s", n.name.c_str(), CXAnalysisSuite::MassToU(M),
+                                  from_db ? "" : " (A x u: not in the tkn database)", gs_jpi.empty() ? "(J^pi unknown)" : gs_jpi.c_str()));
+    return n.name;
+}
+
+void CXSuiteManager::AddNucleus()
+{
+    if (fSuite == nullptr)
+    {
+        gbash_color->WarningMessage("No analysis suite open");
+        return;
+    }
+    TString name = "";
+    auto *diag   = new CXDialogBox(DialogParent(), "Add nucleus");
+    diag->Add("Nucleus (ex: 16O)", name);
+    Bool_t ok = kFALSE;
+    diag->Popup(&ok);
+    if (!ok) return;
+    string n = CXAnalysisSuite::NormalizeNucleus(name.Strip(TString::kBoth).Data());
+    if (n.empty())
+    {
+        gbash_color->ErrorMessage(Form("Nucleus '%s' not understood: give it as 16O", name.Data()));
+        return;
+    }
+    if (fSuite->GetNucleus(n))
+    {
+        gbash_color->WarningMessage(Form("%s is already a nucleus of the suite", n.c_str()));
+        return;
+    }
+    AddNucleusNamed(n);
+    UpdateLabels();
+    FillCoverageNuclei();
+    Commit();
+}
+
+Bool_t CXSuiteManager::EditNucleus(const string &name)
+{
+    auto *n = fSuite->GetNucleus(name);
+    if (n == nullptr) return kFALSE;
+    TString mass  = Form("%.7f", CXAnalysisSuite::MassToU(n->mass));
+    TString notes = n->notes;
+    auto *diag    = new CXDialogBox(DialogParent(), Form("Nucleus %s", n->name.c_str()));
+    diag->Add("Nuclear mass M (u)", mass);
+    diag->Add("Notes", notes);
+    Bool_t ok = kFALSE;
+    diag->Popup(&ok);
+    if (!ok) return kFALSE;
+    double M = 0.;
+    if (!ParseDouble(mass, M) || M <= 0.)
+    {
+        gbash_color->ErrorMessage("Invalid nuclear mass, nothing changed");
+        return kFALSE;
+    }
+    n = fSuite->GetNucleus(name);
+    if (fabs(CXAnalysisSuite::MassToU(n->mass) - M) > 5e-8) n->mass = CXAnalysisSuite::MassFromU(M);
+    n->notes = notes.Data();
     return kTRUE;
 }
 
@@ -1493,25 +1686,44 @@ void CXSuiteManager::AddLevel()
         gbash_color->WarningMessage("No analysis suite open");
         return;
     }
+    // a nucleus (or one of its items) selected in the tree: its levels only
+    string nucleus;
+    if (fSelected.kind == kNucleusItem) nucleus = fSelected.name;
+    else if (fSelected.kind == kLevelItem) nucleus = fSuite->LevelNucleus(fSelected.id);
+    else if (fSelected.kind == kTransitionItem) nucleus = fSuite->TransitionNucleus(fSelected.id);
+    AddLevelTo(nucleus);
+}
+
+void CXSuiteManager::AddLevelTo(const string &only_nucleus)
+{
+    if (fSuite == nullptr || fSuite->fNuclei.empty()) return;
+    vector<string> nuclei;
+    for (auto &n : fSuite->fNuclei)
+        if (only_nucleus.empty() || n.name == only_nucleus) nuclei.push_back(n.name);
+    if (nuclei.empty()) nuclei.push_back(fSuite->fNuclei.front().name);
 
     const TString none = "<none: energy given below>";
     vector<TString> choices = {none};
-    map<TString, size_t> ensdf_ids;
-    const auto &ensdf = ENSDFLevels();
-    for (size_t i = 0; i < ensdf.size(); i++)
+    map<TString, pair<string, size_t>> ensdf_ids;
+    for (auto &nuc : nuclei)
     {
-        if (IsENSDFLinked(ensdf[i])) continue;
-        TString lab = ENSDFLabel(ensdf[i]);
-        choices.push_back(lab);
-        ensdf_ids[lab] = i;
+        const auto &ensdf = ENSDFLevels(nuc);
+        if (ensdf.empty()) gbash_color->WarningMessage(Form("No ENSDF level found for '%s'", nuc.c_str()));
+        for (size_t i = 0; i < ensdf.size(); i++)
+        {
+            if (IsENSDFLinked(nuc, ensdf[i])) continue;
+            TString lab = Form("%s: %s", nuc.c_str(), ENSDFLabel(ensdf[i]).Data());
+            choices.push_back(lab);
+            ensdf_ids[lab] = {nuc, i};
+        }
     }
-    TString sel = none, energy = "", jpi = "";
+    vector<TString> nuc_choices;
+    for (auto &n : nuclei) nuc_choices.push_back(n.c_str());
+    TString sel = none, energy = "", jpi = "", nuc_sel = nuc_choices.front();
 
-    auto *diag = new CXDialogBox(DialogParent(), "Add level");
-    if (ensdf.empty())
-        gbash_color->WarningMessage(Form("No ENSDF level found for '%s'", fSuite->fNucleus.c_str()));
-    else
-        diag->AddCombo(Form("ENSDF adopted level of %s", fSuite->fNucleus.c_str()), sel, choices);
+    auto *diag = new CXDialogBox(DialogParent(), nuclei.size() == 1 ? Form("Add level of %s", nuclei[0].c_str()) : "Add level");
+    if (choices.size() > 1) diag->AddCombo("ENSDF adopted level", sel, choices);
+    if (nuclei.size() > 1) diag->AddCombo("Nucleus, when no ENSDF level is selected", nuc_sel, nuc_choices);
     diag->Add("Energy (keV), when no ENSDF level is selected", energy);
     diag->Add("Spin-parity (ex: 1-, (2+)), empty: from ENSDF", jpi);
     Bool_t ok = kFALSE;
@@ -1521,7 +1733,8 @@ void CXSuiteManager::AddLevel()
     jpi = jpi.Strip(TString::kBoth);
     if (sel != none && ensdf_ids.count(sel))
     {
-        AddENSDFLevel(ensdf[ensdf_ids[sel]], jpi.Data());
+        auto &id = ensdf_ids[sel];
+        AddENSDFLevel(id.first, ENSDFLevels(id.first)[id.second], jpi.Data());
         Commit();
         return;
     }
@@ -1531,21 +1744,16 @@ void CXSuiteManager::AddLevel()
         gbash_color->ErrorMessage("Invalid level energy");
         return;
     }
-    fSuite->AddLevel(e, jpi.Data());
+    fSuite->AddLevel(nuc_sel.Data(), e, jpi.Data());
     Commit();
 }
 
 // ====================================================================== ENSDF
 
-const vector<CXENSDFLevel> &CXSuiteManager::ENSDFLevels()
+const vector<CXENSDFLevel> &CXSuiteManager::ENSDFLevels(const string &nucleus)
 {
-    if (fSuite == nullptr)
-    {
-        fENSDFLevels.clear();
-        fENSDFNucleus.clear();
-        return fENSDFLevels;
-    }
-    if (fENSDFNucleus == fSuite->fNucleus) return fENSDFLevels;
+    auto it = fENSDFCache.find(nucleus);
+    if (it != fENSDFCache.end()) return it->second;
 
     // the database is loaded by a background thread: pause it while reading the level scheme
     bool paused = (fMainWindow && !fMainWindow->is_db_loaded());
@@ -1554,19 +1762,20 @@ const vector<CXENSDFLevel> &CXSuiteManager::ENSDFLevels()
         fMainWindow->pause_db_loading(true);
         gSystem->Sleep(100);
     }
-    fENSDFLevels  = CXAnalysisSuite::GetENSDFLevels(fSuite->fNucleus);
-    fENSDFNucleus = fSuite->fNucleus;
+    auto &levels = fENSDFCache[nucleus];
+    levels       = CXAnalysisSuite::GetENSDFLevels(nucleus);
     if (paused) fMainWindow->pause_db_loading(false);
-    return fENSDFLevels;
+    return levels;
 }
 
-bool CXSuiteManager::IsENSDFLinked(const CXENSDFLevel &e, int except_level)
+bool CXSuiteManager::IsENSDFLinked(const string &nucleus, const CXENSDFLevel &e, int except_level)
 {
-    for (auto &l : fSuite->fLevels)
+    for (int lid : fSuite->GetLevelsOfNucleus(nucleus))
     {
-        if (l.id == except_level) continue;
-        if (l.ensdf_energy >= 0. && fabs(l.ensdf_energy - e.energy) < 1e-4) return true;
-        if (e.energy == 0. && l.energy == 0.) return true; // ground state
+        auto *l = fSuite->GetLevel(lid);
+        if (l->id == except_level) continue;
+        if (l->ensdf_energy >= 0. && fabs(l->ensdf_energy - e.energy) < 1e-4) return true;
+        if (e.energy == 0. && l->energy == 0.) return true; // ground state
     }
     return false;
 }
@@ -1580,9 +1789,9 @@ TString CXSuiteManager::ENSDFLabel(const CXENSDFLevel &e)
     return lab;
 }
 
-int CXSuiteManager::AddENSDFLevel(const CXENSDFLevel &e, const string &jpi)
+int CXSuiteManager::AddENSDFLevel(const string &nucleus, const CXENSDFLevel &e, const string &jpi)
 {
-    auto &l            = fSuite->AddLevel(e.energy, jpi.empty() ? e.jpi : jpi);
+    auto &l            = fSuite->AddLevel(nucleus, e.energy, jpi.empty() ? e.jpi : jpi);
     l.energy_err       = e.energy_err;
     l.tentative        = e.uncertain;
     l.ensdf_energy     = e.energy;
@@ -1742,15 +1951,16 @@ Bool_t CXSuiteManager::EditLevel(int level_id)
         if (l->energy_mode == "transition" && l->energy_transition_id == tid) source = lab;
     }
 
-    auto *diag = new CXDialogBox(DialogParent(), Form("Level %s", fSuite->LevelLabel(level_id).c_str()));
+    auto *diag = new CXDialogBox(DialogParent(), Form("Level %s", fSuite->LevelLabel(level_id, true).c_str()));
     const TString no_ensdf = "none";
     vector<TString> ensdf_choices = {no_ensdf};
     map<TString, size_t> ensdf_ids;
     TString ensdf_sel = no_ensdf;
-    const auto &ensdf = ENSDFLevels();
+    const string nucleus = l->nucleus;
+    const auto &ensdf    = ENSDFLevels(nucleus);
     for (size_t i = 0; i < ensdf.size(); i++)
     {
-        if (IsENSDFLinked(ensdf[i], level_id)) continue;
+        if (IsENSDFLinked(nucleus, ensdf[i], level_id)) continue;
         TString lab = ENSDFLabel(ensdf[i]);
         ensdf_choices.push_back(lab);
         ensdf_ids[lab] = i;
@@ -1860,8 +2070,7 @@ Bool_t CXSuiteManager::EditTransition(int transition_id)
 
 vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, const vector<string> &dets, double emax, int run_id)
 {
-    // run_id >= 0: only what can be seen in that run (the suite nucleus and the lines of the nuclei of its target)
-    const bool nucleus_in_run = fSuite->RunHoldsNucleus(run_id, fSuite->fNucleus);
+    // run_id >= 0: only the transitions of the nuclei of its target (background lines: in every run)
     vector<Suggestion> v;
     const auto &types = CXAnalysisSuite::PeakTypes();
     // full-energy, single- and double-escape peaks: keep the type that matches best
@@ -1878,7 +2087,7 @@ vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, cons
     };
     for (auto &t : fSuite->fTransitions)
     {
-        if (!nucleus_in_run) break;
+        if (!fSuite->RunHoldsNucleus(run_id, fSuite->TransitionNucleus(t.id))) continue;
         // emax >= 0: top of the beam window, a transition from a level above it cannot be in this run
         auto *li = fSuite->GetLevel(t.from_level);
         if (emax >= 0. && li && li->energy > emax) continue;
@@ -1886,7 +2095,7 @@ vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, cons
         if (fSuite->GetExpectedGammaEnergy(t, dets, eg)) best(t.id, eg, fSuite->IsIdentified(t.id));
     }
     for (auto &k : fSuite->fKnownLines)
-        if (fSuite->LineInRun(k, run_id)) best(CXSuiteSaveDialog::LineChoice(k.id), fSuite->ExpectedLineEnergy(k, dets), false);
+        best(CXSuiteSaveDialog::LineChoice(k.id), k.energy, false);
     sort(v.begin(), v.end(), [](const Suggestion &a, const Suggestion &b) { return fabs(a.diff) < fabs(b.diff); });
     return v;
 }
@@ -1923,11 +2132,9 @@ void CXSuiteManager::AddKnownLine()
     if (NewKnownLineDialog(0.) >= 0) Commit();
 }
 
-int CXSuiteManager::NewKnownLineDialog(double e, const string &nucleus)
+int CXSuiteManager::NewKnownLineDialog(double e)
 {
     int id = fSuite->AddKnownLine("", e).id;
-    fSuite->GetKnownLine(id)->nucleus = nucleus;
-    if (!nucleus.empty()) fSuite->GetKnownLine(id)->kind = "other";
     if (!EditKnownLine(id))
     {
         fSuite->RemoveKnownLine(id);
@@ -1943,19 +2150,17 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     TString name   = k->name;
     TString energy = Form("%g", k->energy);
     TString err    = Form("%g", k->energy_err);
-    TString kind    = k->kind;
-    TString notes   = k->notes;
-    TString nucleus = k->nucleus;
-    TString shown   = k->shown ? "yes" : "no";
-    TString beam    = k->beam_level >= 0. ? TString(Form("%g", k->beam_level)) : TString();
+    TString kind   = k->kind;
+    TString notes  = k->notes;
+    TString shown  = k->shown ? "yes" : "no";
 
-    auto *diag = new CXDialogBox(DialogParent(), k->name.empty() ? "New line" : Form("Line %s", k->name.c_str()));
-    diag->Add("Name (ex: 40K, 11B)", name);
+    vector<TString> kinds = {"background", "calibration", "other"};
+    if (find(kinds.begin(), kinds.end(), kind) == kinds.end()) kinds.push_back(kind); // "contaminant" of an older suite
+    auto *diag = new CXDialogBox(DialogParent(), k->name.empty() ? "New background line" : Form("Line %s", k->name.c_str()));
+    diag->Add("Name (ex: 40K, 60Co)", name);
     diag->Add("Energy (keV, at rest)", energy);
     diag->Add("Energy uncertainty (keV)", err);
-    diag->AddCombo("Kind", kind, {"background", "contaminant", "calibration", "other"});
-    diag->Add("Nucleus of a target (ex: 11B; empty: background/contaminant line)", nucleus);
-    diag->Add("Target line: level excited by the beam (keV; empty: the line is its ground-state decay)", beam);
+    diag->AddCombo("Kind", kind, kinds);
     diag->AddCombo("Shown as a spectrum marker", shown, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
@@ -1969,123 +2174,137 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
         gbash_color->ErrorMessage("Invalid name or energy of the line");
         return kFALSE;
     }
-    // the nucleus as "11B": its element is matched with the elements of the targets
-    string nuc = nucleus.Strip(TString::kBoth).Data();
-    if (!nuc.empty())
-    {
-        string symbol;
-        int A = 0;
-        if (!CXTarget::ParseIsotope(nuc, symbol, A))
-        {
-            gbash_color->ErrorMessage(Form("Nucleus '%s' not understood: give it as 11B", nuc.c_str()));
-            return kFALSE;
-        }
-        nuc = to_string(A) + symbol;
-    }
-    double bl = -1.;
-    beam      = beam.Strip(TString::kBoth);
-    if (!beam.IsNull() && (!ParseDouble(beam, bl) || bl < e))
-    {
-        gbash_color->ErrorMessage("Invalid level excited by the beam: it must be at least the line energy");
-        return kFALSE;
-    }
     k             = fSuite->GetKnownLine(line_id);
     k->name       = name.Data();
     k->energy     = e;
     k->energy_err = de;
     k->kind       = kind.Data();
     k->notes      = notes.Data();
-    k->nucleus    = nuc;
     k->shown      = (shown != "no");
-    k->beam_level = bl;
     return kTRUE;
 }
 
-int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level, double final_energy, double emax)
+int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, int initial_level, double final_energy, double emax,
+                                        int run_id)
 {
-    vector<int> levels = SortedLevels();
-    if (levels.empty()) return -1;
+    // nuclei offered: of the run (all when unknown), only that of the given initial level
+    vector<string> nuclei;
+    if (fSuite->GetLevel(initial_level))
+        nuclei.push_back(fSuite->LevelNucleus(initial_level));
+    else
+        nuclei = fSuite->NucleiInRun(run_id);
+    if (nuclei.empty())
+    {
+        gbash_color->WarningMessage("No nucleus of the suite is in the target of this run: add it with + Nucleus");
+        return -1;
+    }
 
     bool ok_cos = false;
     double cost = fSuite->GetCosTheta(dets, &ok_cos);
     if (!ok_cos) cost = 0.;
-    const bool recoil = fSuite->fSettings.apply_recoil && fSuite->fMass > 0.;
-    // initial-level energy deduced from the peak for a given final level
-    auto initial_energy = [&](double ef) { return recoil ? CXNRF::InitialLevelEnergy(eg, ef, cost, fSuite->fMass) : ef + eg; };
+    // initial-level energy deduced from the peak for a given final level of a nucleus
+    auto initial_energy = [&](const string &nuc, double ef) {
+        double M = fSuite->NucleusMass(nuc);
+        return (fSuite->fSettings.apply_recoil && M > 0.) ? CXNRF::InitialLevelEnergy(eg, ef, cost, M) : ef + eg;
+    };
 
+    // a choice: new level from the peak (level < 0, ensdf < 0), a suite level, or an ENSDF level of a nucleus
+    struct Choice
+    {
+        string nucleus;
+        int level   = -1;
+        int ensdf   = -1;
+        bool is_new = false;
+    };
+    map<TString, Choice> choices;
     vector<TString> finals, initials;
-    map<TString, int> ids;          // suite levels
-    map<TString, size_t> ensdf_ids; // ENSDF levels (not yet in the suite)
     TString final_sel, initial_sel;
     if (eg > 0.)
-    {
-        initials.push_back(kNewLevelChoice);
-        initial_sel = kNewLevelChoice;
-    }
-    for (int lid : levels)
-    {
-        auto *l     = fSuite->GetLevel(lid);
-        TString lab = Form("%s keV %s [#%d]", FormatValue(l->energy, l->energy_err).Data(), l->jpi.c_str(), lid);
-        finals.push_back(lab);
-        initials.push_back(lab);
-        ids[lab] = lid;
-        if (final_sel.IsNull()) final_sel = lab; // lowest level
-        if (lid == initial_level) initial_sel = lab;
-    }
+        for (auto &nuc : nuclei)
+        {
+            TString lab = Form("%s: %s", nuc.c_str(), kNewLevelChoice);
+            initials.push_back(lab);
+            choices[lab] = {nuc, -1, -1, true};
+            if (initial_sel.IsNull()) initial_sel = lab;
+        }
+    for (auto &nuc : nuclei)
+        for (int lid : SortedLevels(nuc))
+        {
+            auto *l     = fSuite->GetLevel(lid);
+            TString lab = Form("%s: %s keV %s [#%d]", nuc.c_str(), FormatValue(l->energy, l->energy_err).Data(), l->jpi.c_str(), lid);
+            finals.push_back(lab);
+            initials.push_back(lab);
+            choices[lab] = {nuc, lid, -1, false};
+            if (final_sel.IsNull()) final_sel = lab; // ground state of the first nucleus
+            if (lid == initial_level) initial_sel = lab;
+        }
+    if (finals.empty()) return -1;
     if (initial_sel.IsNull()) initial_sel = initials.back();
 
-    // ENSDF levels: as initial level, sorted by how well the peak connects them to a level of the suite
-    const auto &ensdf = ENSDFLevels();
-    vector<pair<double, size_t>> candidates; // (|mismatch|, index)
-    map<size_t, pair<double, int>> mismatch;  // index -> (mismatch, final level id)
-    for (size_t i = 0; i < ensdf.size(); i++)
+    // ENSDF levels: as final levels, and as initial levels sorted by how well the peak connects them to a suite level
+    struct Candidate
     {
-        if (IsENSDFLinked(ensdf[i])) continue;
-        TString lab = ENSDFLabel(ensdf[i]);
-        finals.push_back(lab);
-        ensdf_ids[lab] = i;
-        if (eg <= 0.) continue;
-        if (emax >= 0. && ensdf[i].energy > emax) continue; // above the beam window: never suggested
-        double best = 1e30;
-        int to      = -1;
-        for (int lid : levels)
+        double mismatch;
+        string nucleus;
+        size_t index;
+        int to;
+    };
+    vector<Candidate> candidates;
+    for (auto &nuc : nuclei)
+    {
+        const auto &ensdf = ENSDFLevels(nuc);
+        vector<int> levels = SortedLevels(nuc);
+        for (size_t i = 0; i < ensdf.size(); i++)
         {
-            double ef = fSuite->GetLevel(lid)->energy;
-            if (ef >= ensdf[i].energy) continue;
-            double d = ensdf[i].energy - initial_energy(ef);
-            if (fabs(d) < fabs(best)) best = d, to = lid;
+            if (IsENSDFLinked(nuc, ensdf[i])) continue;
+            TString lab = Form("%s: %s", nuc.c_str(), ENSDFLabel(ensdf[i]).Data());
+            finals.push_back(lab);
+            choices[lab] = {nuc, -1, (int)i, false};
+            if (eg <= 0.) continue;
+            if (emax >= 0. && ensdf[i].energy > emax) continue; // above the beam window: never suggested
+            double best = 1e30;
+            int to      = -1;
+            for (int lid : levels)
+            {
+                double ef = fSuite->GetLevel(lid)->energy;
+                if (ef >= ensdf[i].energy) continue;
+                double d = ensdf[i].energy - initial_energy(nuc, ef);
+                if (fabs(d) < fabs(best)) best = d, to = lid;
+            }
+            if (to >= 0) candidates.push_back({best, nuc, i, to});
         }
-        if (to < 0) continue;
-        mismatch[i] = {best, to};
-        candidates.emplace_back(fabs(best), i);
     }
-    sort(candidates.begin(), candidates.end());
+    sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) { return fabs(a.mismatch) < fabs(b.mismatch); });
+    map<TString, int> candidate_to; // initial ENSDF label -> final suite level of the best match
     for (auto &c : candidates)
     {
-        auto &e     = ensdf[c.second];
-        auto &m     = mismatch[c.second];
-        TString lab = Form("%s  (%+.2f keV to %s)", ENSDFLabel(e).Data(), m.first, fSuite->LevelLabel(m.second).c_str());
+        TString lab = Form("%s: %s  (%+.2f keV to %s)", c.nucleus.c_str(), ENSDFLabel(ENSDFLevels(c.nucleus)[c.index]).Data(), c.mismatch,
+                           fSuite->LevelLabel(c.to, true).c_str());
         initials.push_back(lab);
-        ensdf_ids[lab] = c.second;
+        choices[lab]      = {c.nucleus, -1, (int)c.index, false};
+        candidate_to[lab] = c.to;
     }
-    // final level given (branch marker): the suite or ENSDF level at that energy
+    // final level given (branch marker): the suite or ENSDF level of the initial level's nucleus at that energy
     if (final_energy >= 0.)
     {
         bool found = false; // a suite level first, an ENSDF level only when no suite level has this energy
-        for (auto &kv : ids)
-            if (fabs(fSuite->GetLevel(kv.second)->energy - final_energy) < 1e-6) final_sel = kv.first, found = true;
+        for (auto &kv : choices)
+            if (kv.second.level >= 0 && fabs(fSuite->GetLevel(kv.second.level)->energy - final_energy) < 1e-6)
+                final_sel = kv.first, found = true;
         if (!found)
-            for (auto &kv : ensdf_ids)
-                if (!kv.first.Contains("keV to ") && fabs(ensdf[kv.second].energy - final_energy) < 1e-6) final_sel = kv.first;
+            for (auto &kv : choices)
+                if (kv.second.ensdf >= 0 && !candidate_to.count(kv.first) &&
+                    fabs(ENSDFLevels(kv.second.nucleus)[kv.second.ensdf].energy - final_energy) < 1e-6)
+                    final_sel = kv.first;
     }
     // a matching ENSDF level: preselect it (and its final level)
-    if (eg > 0. && initial_level < 0 && !candidates.empty() && candidates.front().first <= fSuite->fSettings.match_tolerance)
+    if (eg > 0. && initial_level < 0 && !candidates.empty() && fabs(candidates.front().mismatch) <= fSuite->fSettings.match_tolerance)
     {
-        size_t i = candidates.front().second;
-        for (auto &kv : ensdf_ids)
-            if (kv.second == i && kv.first.Contains("keV to ")) initial_sel = kv.first;
-        for (auto &kv : ids)
-            if (kv.second == mismatch[i].second) final_sel = kv.first;
+        auto &c = candidates.front();
+        for (auto &kv : candidate_to)
+            if (choices[kv.first].nucleus == c.nucleus && choices[kv.first].ensdf == (int)c.index) initial_sel = kv.first;
+        for (auto &kv : choices)
+            if (kv.second.level == c.to) final_sel = kv.first;
     }
 
     TString jpi = "";
@@ -2095,36 +2314,42 @@ int CXSuiteManager::NewTransitionDialog(double eg, const vector<string> &dets, i
     if (eg > 0.) diag->Add("Spin-parity of a new initial level (empty: ENSDF)", jpi);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
-    if (!ok) return -1;
+    if (!ok || !choices.count(initial_sel) || !choices.count(final_sel)) return -1;
     jpi = jpi.Strip(TString::kBoth);
+    Choice ci = choices[initial_sel], cf = choices[final_sel];
 
-    if (ensdf_ids.count(initial_sel) && ensdf_ids.count(final_sel) && ensdf_ids[initial_sel] == ensdf_ids[final_sel])
+    if (ci.nucleus != cf.nucleus)
+    {
+        gbash_color->ErrorMessage(Form("The initial level (%s) and the final level (%s) are not of the same nucleus", ci.nucleus.c_str(),
+                                       cf.nucleus.c_str()));
+        return -1;
+    }
+    if (ci.ensdf >= 0 && ci.ensdf == cf.ensdf)
     {
         gbash_color->ErrorMessage("The initial and final levels are the same");
         return -1;
     }
+    const string nuc = ci.nucleus;
 
     // final level: create it first when it comes from ENSDF
-    int to = -1;
-    if (ensdf_ids.count(final_sel))
-        to = AddENSDFLevel(ensdf[ensdf_ids[final_sel]]);
-    else
-        to = ids[final_sel];
+    int to = cf.level;
+    if (cf.ensdf >= 0) to = AddENSDFLevel(nuc, ENSDFLevels(nuc)[cf.ensdf]);
 
     int from     = -1;
     bool created = false; // new initial level: its energy comes from this transition
-    if (initial_sel == kNewLevelChoice)
+    if (ci.is_new)
     {
         auto *lf = fSuite->GetLevel(to);
-        if (recoil && !ok_cos) gbash_color->WarningMessage("Detector position unknown: cos(theta) = 0 used for the new level energy");
-        from    = fSuite->AddLevel(initial_energy(lf->energy), jpi.Data()).id;
+        if (fSuite->fSettings.apply_recoil && !ok_cos)
+            gbash_color->WarningMessage("Detector position unknown: cos(theta) = 0 used for the new level energy");
+        from    = fSuite->AddLevel(nuc, initial_energy(nuc, lf->energy), jpi.Data()).id;
         created = true;
-    } else if (ensdf_ids.count(initial_sel))
+    } else if (ci.ensdf >= 0)
     {
-        from    = AddENSDFLevel(ensdf[ensdf_ids[initial_sel]], jpi.Data());
+        from    = AddENSDFLevel(nuc, ENSDFLevels(nuc)[ci.ensdf], jpi.Data());
         created = true;
     } else
-        from = ids[initial_sel];
+        from = ci.level;
 
     if (created)
     {
@@ -2192,7 +2417,7 @@ Bool_t CXSuiteManager::AssignObservation(int obs_id)
     int tid = -1, kid = -1;
     if (sel == newtr)
     {
-        if ((tid = NewTransitionDialog(e_gamma, dets, -1, -1., emax)) < 0) return kFALSE;
+        if ((tid = NewTransitionDialog(e_gamma, dets, -1, -1., emax, o->run_id)) < 0) return kFALSE;
     } else if (sel == newline)
     {
         if ((kid = NewKnownLineDialog(e_gamma)) < 0) return kFALSE;
@@ -2244,7 +2469,7 @@ Bool_t CXSuiteManager::SetFeedingLevel(int obs_id)
     map<TString, int> ids;
     TString sel = direct;
     double Ei   = fSuite->GetLevel(t->from_level)->energy;
-    for (int lid : SortedLevels())
+    for (int lid : SortedLevels(fSuite->LevelNucleus(t->from_level))) // levels of the same nucleus
     {
         auto *l = fSuite->GetLevel(lid);
         if (lid == t->from_level || l->energy <= Ei) continue;
@@ -2412,7 +2637,7 @@ void CXSuiteManager::SaveFits(const vector<CXFit *> &fits)
         {
             bool branch = fBranchHint.set && type == "full-energy" && fabs(peak.centroid - fBranchHint.energy) <= fSuite->fSettings.match_tolerance;
             tid = branch ? NewTransitionDialog(e_gamma, dets, fBranchHint.from_level, fBranchHint.final_energy)
-                         : NewTransitionDialog(e_gamma, dets, -1, -1., run_emax);
+                         : NewTransitionDialog(e_gamma, dets, -1, -1., run_emax, run_id);
         }
         else if (choice == CXSuiteSaveDialog::kNewKnownLine)
             kid = NewKnownLineDialog(e_gamma);
@@ -2687,12 +2912,14 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
         n++;
     };
 
-    // a run whose target does not hold the suite nucleus has none of its transitions
-    const bool nucleus_in_run = fSuite->RunHoldsNucleus(run_id, fSuite->fNucleus);
-    if (fMarkTransitions->GetState() == kButtonDown && nucleus_in_run)
+    // only the nuclei of the run's target (every nucleus when the run or its target is unknown)
+    const vector<string> nuclei = fSuite->NucleiInRun(run_id);
+    if (fMarkTransitions->GetState() == kButtonDown)
         for (auto &t : fSuite->fTransitions)
             for (auto &type : types)
             {
+                const string nuc = fSuite->TransitionNucleus(t.id);
+                if (find(nuclei.begin(), nuclei.end(), nuc) == nuclei.end()) break;
                 auto *li = fSuite->GetLevel(t.from_level);
                 if (emax >= 0. && li && li->energy > emax) break; // initial level above the beam window
                 // escape peaks only for transitions already identified by a full-energy fit
@@ -2701,7 +2928,8 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
                 if (!fSuite->GetExpectedPeakEnergy(t, dets, type, e)) continue;
                 string tag  = CXAnalysisSuite::PeakTypeTag(type);
                 double ei   = t.has_energy ? t.level_energy : fSuite->GetLevel(t.from_level)->energy;
-                TString lab = Form("%s%.0f#rightarrow%.0f", tag.empty() ? "" : (tag + " ").c_str(), ei, fSuite->GetLevel(t.to_level)->energy);
+                TString lab = Form("%s%s %.0f#rightarrow%.0f", tag.empty() ? "" : (tag + " ").c_str(), nuc.c_str(), ei,
+                                   fSuite->GetLevel(t.to_level)->energy);
                 bool done   = fitted(t.id, -1, type);
                 TString info = Form("%s%s: expected at %.2f keV for %s%s -- click to fit", tag.empty() ? "" : (tag + " of ").c_str(),
                                     fSuite->TransitionLabel(t.id).c_str(), e, group.empty() ? "?" : group.c_str(),
@@ -2713,20 +2941,17 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
             for (auto &type : {string("full-energy")}) // the known lines list their seen escapes themselves
             {
                 if (emax >= 0. && k.energy > emax) continue;
-                if (!k.shown || !fSuite->LineInRun(k, run_id)) continue; // hidden, or not from the target of this run
-                // a target line is emitted by a nucleus the beam excited: recoil + Doppler shifted like a transition
-                double e    = fSuite->ExpectedLineEnergy(k, dets) - CXAnalysisSuite::EscapeEnergy(type);
+                if (!k.shown) continue;
+                // background lines are emitted at rest
+                double e    = k.energy - CXAnalysisSuite::EscapeEnergy(type);
                 string tag  = CXAnalysisSuite::PeakTypeTag(type);
-                // labelled with the rest energy (how the line is named), placed where these detectors see it
-                TString lab = Form("%s%s %.7g", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(),
-                                   k.energy - CXAnalysisSuite::EscapeEnergy(type));
+                TString lab = Form("%s%s %.7g", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(), e);
                 bool done   = fitted(-1, k.id, type);
-                TString info = Form("%sline %s: %s%.2f keV%s -- click to fit", tag.empty() ? "" : (tag + " of ").c_str(),
-                                    fSuite->KnownLineLabel(k.id).c_str(), k.nucleus.empty() ? "" : "expected at ", e,
-                                    k.nucleus.empty() ? "" : Form(" for %s", group.empty() ? "?" : group.c_str()));
+                TString info = Form("%sline %s: %.2f keV -- click to fit", tag.empty() ? "" : (tag + " of ").c_str(),
+                                    fSuite->KnownLineLabel(k.id).c_str(), e);
                 draw(CXSuiteMarker::kKnownLine, k.id, type, e, lab, info, done, kGray + 2);
             }
-    if (fMarkBranches->GetState() == kButtonDown && nucleus_in_run) n += DrawBranchMarkers(pad, h, dets, run_id);
+    if (fMarkBranches->GetState() == kButtonDown) n += DrawBranchMarkers(pad, h, dets, run_id);
     if (save) save->cd();
     pad->Modified();
     pad->Update();
@@ -2742,11 +2967,15 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
     vector<int> initials;
     double wlo = 0., whi = 0.;
     const bool has_window = fSuite->GetBeamWindow(run_id, wlo, whi);
+    const vector<string> nuclei = fSuite->NucleiInRun(run_id);
+    auto in_run = [&](int lid) { return find(nuclei.begin(), nuclei.end(), fSuite->LevelNucleus(lid)) != nuclei.end(); };
     Int_t choice = fBranchLevel->GetSelected();
     if (choice > 0)
     {
         auto *l = fSuite->GetLevel(choice - 1);
-        if (l && has_window && l->energy > whi)
+        if (l && !in_run(l->id))
+            gbash_color->WarningMessage(Form("Branch markers: %s is not in the target of this run", l->nucleus.c_str()));
+        else if (l && has_window && l->energy > whi)
             gbash_color->WarningMessage(Form("Branch markers: level %.1f keV is above the beam window of this run (%.0f keV)", l->energy, whi));
         else if (l)
             initials.push_back(choice - 1);
@@ -2760,9 +2989,10 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
         for (int lid : SortedLevels())
         {
             double e = fSuite->GetLevel(lid)->energy;
-            if (e > 0. && e >= wlo && e <= whi) initials.push_back(lid);
+            if (e > 0. && e >= wlo && e <= whi && in_run(lid)) initials.push_back(lid);
         }
-        if (initials.empty()) gbash_color->InfoMessage(Form("Branch markers: no level of the suite within %.0f - %.0f keV", wlo, whi));
+        if (initials.empty())
+            gbash_color->InfoMessage(Form("Branch markers: no level of the run's nuclei within %.0f - %.0f keV", wlo, whi));
     }
 
     // final levels: the suite levels, and optionally the ENSDF levels not in the suite
@@ -2772,23 +3002,30 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
         string jpi;
         int level_id; ///< -1: ENSDF
     };
-    vector<Final> finals;
-    for (int lid : SortedLevels())
-    {
-        auto *l = fSuite->GetLevel(lid);
-        finals.push_back({l->energy, l->jpi, lid});
-    }
-    if (fBranchENSDF->GetState() == kButtonDown)
-        for (auto &e : ENSDFLevels())
-            if (!IsENSDFLinked(e)) finals.push_back({e.energy, e.jpi, -1});
+    map<string, vector<Final>> finals_of; // by nucleus
+    auto finals_for = [&](const string &nuc) -> const vector<Final> & {
+        auto it = finals_of.find(nuc);
+        if (it != finals_of.end()) return it->second;
+        auto &finals = finals_of[nuc];
+        for (int lid : SortedLevels(nuc))
+        {
+            auto *l = fSuite->GetLevel(lid);
+            finals.push_back({l->energy, l->jpi, lid});
+        }
+        if (fBranchENSDF->GetState() == kButtonDown)
+            for (auto &e : ENSDFLevels(nuc))
+                if (!IsENSDFLinked(nuc, e)) finals.push_back({e.energy, e.jpi, -1});
+        return finals;
+    };
 
     const bool jpi_rule = (fBranchJpi->GetState() == kButtonDown);
     const double xmin = h->GetXaxis()->GetXmin(), xmax = h->GetXaxis()->GetXmax();
     int n = 0;
     for (int from : initials)
     {
-        auto *li = fSuite->GetLevel(from);
-        for (auto &f : finals)
+        auto *li          = fSuite->GetLevel(from);
+        const string nuc  = li->nucleus;
+        for (auto &f : finals_for(nuc))
         {
             if (f.energy >= li->energy || f.level_id == from) continue;
             if (has_window && f.energy >= wlo && f.energy <= whi) continue; // between two beam-excited levels: not seen
@@ -2800,12 +3037,12 @@ int CXSuiteManager::DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const vector<str
                 if (exists) continue;
             }
             if (jpi_rule && !CXAnalysisSuite::DecayAllowed(li->jpi, f.jpi)) continue;
-            double e = fSuite->ExpectedGammaEnergy(li->energy, f.energy, dets);
+            double e = fSuite->ExpectedGammaEnergy(nuc, li->energy, f.energy, dets);
             if (e < xmin || e > xmax) continue;
 
-            TString lab  = Form("?%.0f#rightarrow%.0f%s", li->energy, f.energy, f.level_id < 0 ? " (ENSDF)" : "");
-            TString info = Form("Possible decay %.1f (%s) -> %.1f (%s)%s: expected at %.2f keV -- click to fit", li->energy, li->jpi.c_str(),
-                                f.energy, f.jpi.c_str(), f.level_id < 0 ? " [ENSDF level]" : "", e);
+            TString lab  = Form("?%s %.0f#rightarrow%.0f%s", nuc.c_str(), li->energy, f.energy, f.level_id < 0 ? " (ENSDF)" : "");
+            TString info = Form("Possible decay of %s %.1f (%s) -> %.1f (%s)%s: expected at %.2f keV -- click to fit", nuc.c_str(), li->energy,
+                                li->jpi.c_str(), f.energy, f.jpi.c_str(), f.level_id < 0 ? " [ENSDF level]" : "", e);
             auto *m      = new CXSuiteMarker(this, CXSuiteMarker::kBranch, from, "full-energy", e, lab, info);
             m->SetFinalEnergy(f.energy);
             Color_t color = f.level_id < 0 ? kMagenta + 1 : kOrange + 7;
@@ -2933,9 +3170,22 @@ void CXSuiteManager::DrawCoverage()
         return;
     }
 
+    // one nucleus (combo) or all, in the order of the suite's nuclei
+    Int_t nsel = fCoverageNucleus ? fCoverageNucleus->GetSelected() : 0;
+    string only = (nsel > 0 && nsel <= (Int_t)fSuite->fNuclei.size()) ? fSuite->fNuclei[nsel - 1].name : string();
+    map<string, size_t> order;
+    for (size_t i = 0; i < fSuite->fNuclei.size(); i++) order[fSuite->fNuclei[i].name] = i;
     vector<int> trs;
-    for (auto &t : fSuite->fTransitions) trs.push_back(t.id);
-    sort(trs.begin(), trs.end(), [this](int a, int b) {
+    for (auto &t : fSuite->fTransitions)
+        if (only.empty() || fSuite->TransitionNucleus(t.id) == only) trs.push_back(t.id);
+    if (trs.empty())
+    {
+        gbash_color->WarningMessage(Form("No transition of %s defined in the suite", only.c_str()));
+        return;
+    }
+    sort(trs.begin(), trs.end(), [this, &order](int a, int b) {
+        string na = fSuite->TransitionNucleus(a), nb = fSuite->TransitionNucleus(b);
+        if (na != nb) return order[na] < order[nb];
         auto *ta = fSuite->GetTransition(a), *tb = fSuite->GetTransition(b);
         double ea = fSuite->GetLevel(ta->from_level)->energy, eb = fSuite->GetLevel(tb->from_level)->energy;
         if (ea != eb) return ea < eb;
@@ -2953,11 +3203,12 @@ void CXSuiteManager::DrawCoverage()
             columns.push_back(r.name);
             run_ids.push_back(r.id);
         }
-        title = Form("%s: number of detector groups with a fit", fSuite->fName.c_str());
+        title = Form("%s%s%s: number of detector groups with a fit", fSuite->fName.c_str(), only.empty() ? "" : ", ", only.c_str());
     } else
     {
         columns = fSuite->GetDetectorGroups();
-        title   = Form("%s, run %s: number of fits", fSuite->fName.c_str(), fSuite->RunLabel(selection - 1).c_str());
+        title   = Form("%s%s%s, run %s: number of fits", fSuite->fName.c_str(), only.empty() ? "" : ", ", only.c_str(),
+                           fSuite->RunLabel(selection - 1).c_str());
     }
     if (columns.empty())
     {

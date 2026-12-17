@@ -45,6 +45,7 @@ class CXSuiteMarker : public TArrow
     const TString &GetPeakType() const { return fPeakType; }
     Double_t GetEnergy() const { return fEnergy; }
     Double_t GetFinalEnergy() const { return fFinalEnergy; }
+    const TString &GetLabel() const { return fLabel; }
     void SetFinalEnergy(Double_t e) { fFinalEnergy = e; }
 
     void Paint(Option_t *option = "") override;
