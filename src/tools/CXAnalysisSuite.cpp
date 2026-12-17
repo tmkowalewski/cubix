@@ -751,6 +751,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             s->fSettings.match_tolerance      = js.value("match_tolerance_keV", s->fSettings.match_tolerance);
             s->fSettings.marker_fit_halfwidth = js.value("marker_fit_halfwidth_keV", s->fSettings.marker_fit_halfwidth);
             s->fSettings.beam_fwhm_rel        = js.value("beam_fwhm_rel", s->fSettings.beam_fwhm_rel);
+            s->fSettings.excitation_threshold = js.value("excitation_threshold", s->fSettings.excitation_threshold);
             s->fSettings.apply_recoil         = js.value("apply_recoil", s->fSettings.apply_recoil);
             s->fSettings.flux_fwhm_tolerance  = js.value("flux_fwhm_tolerance", s->fSettings.flux_fwhm_tolerance);
             s->fSettings.det_sums             = js.value("det_sums", s->fSettings.det_sums);
@@ -894,6 +895,7 @@ bool CXAnalysisSuite::Save(string &error) const
                          {"match_tolerance_keV", fSettings.match_tolerance},
                          {"marker_fit_halfwidth_keV", fSettings.marker_fit_halfwidth},
                          {"beam_fwhm_rel", fSettings.beam_fwhm_rel},
+                         {"excitation_threshold", fSettings.excitation_threshold},
                          {"apply_recoil", fSettings.apply_recoil},
                          {"flux_fwhm_tolerance", fSettings.flux_fwhm_tolerance},
                          {"det_sums", fSettings.det_sums}};
@@ -1319,6 +1321,174 @@ bool CXAnalysisSuite::GetBeamWindow(int run_id, double &lo, double &hi)
 {
     auto *r = GetRun(run_id);
     return r && GetBeamWindow(r->beam_energy, r->beam_fwhm, lo, hi);
+}
+
+// ---- beam profiles
+
+double CXBeamProfile::Weight(double e) const
+{
+    if (!shape || !(peak > 0.)) return 0.;
+    const TAxis *ax = shape->GetXaxis();
+    if (e < ax->GetXmin() || e > ax->GetXmax()) return 0.;
+    // linear between bin centres (the edge bins are flat to the edges)
+    const int n = shape->GetNbinsX();
+    int b       = ax->FindFixBin(e);
+    double v;
+    if (n < 2 || (b == 1 && e <= ax->GetBinCenter(1)) || (b == n && e >= ax->GetBinCenter(n)))
+        v = shape->GetBinContent(b);
+    else
+    {
+        int b0 = (e < ax->GetBinCenter(b)) ? b - 1 : b;
+        double x0 = ax->GetBinCenter(b0), x1 = ax->GetBinCenter(b0 + 1);
+        double y0 = shape->GetBinContent(b0), y1 = shape->GetBinContent(b0 + 1);
+        v = y0 + (y1 - y0) * (e - x0) / (x1 - x0);
+    }
+    return std::clamp(v / peak, 0., 1.);
+}
+
+namespace
+{
+    //! peak and top of a profile's shape
+    void FinishProfile(CXBeamProfile &p)
+    {
+        p.peak = 0.;
+        p.top  = 0.;
+        if (!p.shape) return;
+        const int n = p.shape->GetNbinsX();
+        for (int b = 1; b <= n; b++) p.peak = std::max(p.peak, p.shape->GetBinContent(b));
+        for (int b = n; b >= 1; b--)
+            if (p.peak > 0. && p.shape->GetBinContent(b) >= p.threshold * p.peak)
+            {
+                // where the weight crosses the threshold, between this bin's centre and the next one
+                p.top = p.shape->GetXaxis()->GetBinCenter(b);
+                for (double step = p.shape->GetXaxis()->GetBinWidth(b) / 20.; p.Weight(p.top + step) >= p.threshold;)
+                    p.top += step;
+                break;
+            }
+    }
+} // namespace
+
+CXBeamProfile CXAnalysisSuite::MakeBeamProfile(double beam_energy, double beam_fwhm) const
+{
+    CXBeamProfile p;
+    p.threshold = fSettings.excitation_threshold;
+    if (!(beam_energy > 0.)) return p;
+    const double fwhm = beam_fwhm > 0. ? beam_fwhm : fSettings.beam_fwhm_rel * beam_energy;
+    p.shape.reset(CXFlux::GaussianShape(beam_energy, fwhm, "cx_beam_profile"));
+    if (!p.shape) return p;
+    p.known  = true;
+    p.source = Form("Gaussian, FWHM %.0f keV%s", fwhm, beam_fwhm > 0. ? "" : " (suite default)");
+    FinishProfile(p);
+    return p;
+}
+
+string CXAnalysisSuite::BeamProfileKey(const CXSuiteRun &r) const
+{
+    const CXRunFlux &f = r.flux;
+    std::ostringstream s;
+    s.precision(12);
+    s << r.beam_energy << '|' << r.beam_fwhm << '|' << fSettings.beam_fwhm_rel << '|' << fSettings.excitation_threshold;
+    if (f.HasShape())
+        s << '|' << f.run_file << '|' << f.shape_file << '|' << f.shape_hist << '|' << f.shape_energy_unit << '|' << f.shape_use
+          << '|' << f.shape_lo << '|' << f.shape_hi << '|' << f.fit_lo << '|' << f.fit_hi << '|' << f.shape_fit.ok << '|'
+          << f.shape_fit.lo << '|' << f.shape_fit.hi << '|' << f.shape_fit.amplitude << '|' << f.shape_fit.centroid << '|'
+          << f.shape_fit.sigma << '|' << f.shape_fit.tail << '|' << f.shape_fit.fitted_at;
+    return s.str();
+}
+
+const CXBeamProfile &CXAnalysisSuite::GetBeamProfile(int run_id)
+{
+    static CXBeamProfile unknown;
+    auto *r = GetRun(run_id);
+    if (r == nullptr) return unknown;
+    const string key = BeamProfileKey(*r);
+    auto it          = fBeamProfiles.find(run_id);
+    if (it != fBeamProfiles.end() && it->second.key == key) return it->second.profile;
+
+    CXBeamProfile p;
+    p.threshold = fSettings.excitation_threshold;
+    const CXRunFlux &f = r->flux;
+    if (r->beam_energy > 0. && f.HasShape())
+    {
+        // the shape the flux uses: the measured one in its range, or its fit
+        unique_ptr<TH1> measured(CXFlux::ReadRunObject(f.run_file, CXFlux::kBeamShape));
+        string error;
+        if (!measured)
+            p.warning = "cannot read " + f.run_file + ":" + CXFlux::kDirectory + "/" + CXFlux::kBeamShape;
+        else if (TH1D *u = CXFlux::UsedShape(measured.get(), f, error))
+        {
+            u->SetName("cx_beam_profile");
+            p.shape.reset(u);
+            p.known  = true;
+            p.source = f.UsesFit() ? "fit of the beam shape" : "measured beam shape";
+            FinishProfile(p);
+            if (!(p.peak > 0.))
+            {
+                p.warning = "the beam shape has no positive bin in its range";
+                p.shape.reset();
+                p.known = false;
+            }
+        } else
+            p.warning = error;
+    }
+    if (!p.known)
+    {
+        string warning = p.warning;
+        p              = MakeBeamProfile(r->beam_energy, r->beam_fwhm);
+        p.warning      = warning;
+    }
+    auto &cached   = fBeamProfiles[run_id];
+    cached.key     = key;
+    cached.profile = p;
+    return cached.profile;
+}
+
+double CXAnalysisSuite::ExcitationWeight(int level_id, const CXBeamProfile &profile)
+{
+    auto *l = GetLevel(level_id);
+    if (l == nullptr || !(l->energy > 0.)) return 0.;
+    // photon energy that excites the level at rest: E + E^2 / (2 M c^2) (the recoil takes the rest)
+    const double M = NucleusMass(l->nucleus);
+    const double e = l->energy + (M > 0. ? l->energy * l->energy / (2. * M) : 0.);
+    return profile.Weight(e);
+}
+
+set<int> CXAnalysisSuite::PopulatedLevels(const CXBeamProfile &profile, const vector<string> &nuclei, set<int> *direct)
+{
+    set<int> populated;
+    if (direct) direct->clear();
+    auto in_nuclei = [&](int lid) {
+        auto *l = GetLevel(lid);
+        return l && find(nuclei.begin(), nuclei.end(), l->nucleus) != nuclei.end();
+    };
+    if (!profile.known)
+    {
+        for (auto &l : fLevels)
+            if (in_nuclei(l.id)) populated.insert(l.id);
+        return populated;
+    }
+    // downward links: the transitions, and the feeding level of a fit -> the initial level of its transition
+    map<int, vector<int>> down;
+    for (auto &t : fTransitions) down[t.from_level].push_back(t.to_level);
+    for (auto &o : fObservations)
+        if (o.feeding_level_id >= 0)
+            if (auto *t = GetTransition(o.transition_id)) down[o.feeding_level_id].push_back(t->from_level);
+    vector<int> todo;
+    for (auto &l : fLevels)
+        if (in_nuclei(l.id) && ExcitationWeight(l.id, profile) >= profile.threshold)
+        {
+            populated.insert(l.id);
+            if (direct) direct->insert(l.id);
+            todo.push_back(l.id);
+        }
+    while (!todo.empty())
+    {
+        int lid = todo.back();
+        todo.pop_back();
+        for (int next : down[lid])
+            if (populated.insert(next).second) todo.push_back(next);
+    }
+    return populated;
 }
 
 bool CXAnalysisSuite::IsIdentified(int transition_id) const

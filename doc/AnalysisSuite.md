@@ -102,7 +102,7 @@ Runs and detectors are usually created on the fly while you save fits (see [§5]
 |---|---|
 | Name | Free text, e.g. `6.77MeV`. |
 | Beam energy (keV) | Used to recognize which run a file belongs to. |
-| Beam FWHM (keV) | 0 if unknown (then a percentage of the beam energy from the settings is used). Sets the beam window E_beam ± 2·FWHM. |
+| Beam FWHM (keV) | 0 if unknown (then a percentage of the beam energy from the settings is used). Without a beam shape in the run's flux, the beam is a Gaussian of this FWHM when deciding which levels it excites ([§8](#8-spectrum-markers)). |
 | Histogram file of the run (ROOT) | The run's main histogram file; **Browse…** picks it. A new run proposes the file open in the file list. |
 | Target | The target in the beam during the run, chosen from the suite's targets ([§13](#13-targets-and-areal-density)), or `<none>`. A new run proposes the target when the suite has only one. |
 | Notes | Free text. |
@@ -158,7 +158,7 @@ The dialog fills in what it can work out:
 - **One row per fitted peak**, each with:
   - a check box: untick it to skip that peak;
   - a **peak type**: full-energy, single-escape, double-escape, sum or other;
-  - a **target list** of transitions and lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`. Transitions from a level **above the beam window** of the run (E_beam + 2·FWHM, see [§8](#8-spectrum-markers)) are never listed: the beam cannot excite them. Neither are transitions of a nucleus the run's target does not hold ([§8](#8-spectrum-markers)). The same holds in **Peak type and assignment…**, except that a fit keeps its current target in the list.
+  - a **target list** of transitions and lines. They are sorted by how close the fitted centroid is to the target's *expected* position for these detectors, trying the full-energy peak and, for transitions already **identified** (they have a full-energy fit in any run), also the single-escape (−511 keV) and double-escape (−1022 keV) peaks. Lines are matched at their own energy only. Each entry shows the best match, e.g. `3314.00 (1) -> 0 (SE: −0.04 keV)`. Transitions from a level **above the top of the beam** of the run ([§8](#8-spectrum-markers)) are never listed: the beam cannot excite them. Neither are transitions of a nucleus the run's target does not hold. Transitions from a level the run's beam **populates** (excites or feeds, [§8](#8-spectrum-markers)) come first, with the background lines; the other ones follow, tagged `[level not populated in this run]`, so the pre-selected target (the first one within the tolerance) is a populated one when there is one. The same holds in **Peak type and assignment…**, except that a fit keeps its current target in the list.
 
     The best match within the tolerance (2 keV by default) is pre-selected, along with its peak type. The other choices are **unassigned**, **\<new transition…\>** and **\<new line…\>**.
 
@@ -227,7 +227,7 @@ A transition goes from an initial level to a final level of the same nucleus. **
 - **Initial level**: one of
   - *`16O: <new level from this peak>`*, one per nucleus: its energy is computed from the fitted γ energy with the recoil correction for that nucleus's mass;
   - an existing suite level, e.g. `70Ge: 1039.51 keV 2+ [#1]`;
-  - an **ENSDF level**. These are sorted, across all the nuclei, by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `16O: ENSDF 6129.89(4) keV 3-  (+0.21 keV to 16O 0 (0+))`. ENSDF levels above the beam window of the fit's run are not suggested (they stay available as final levels).
+  - an **ENSDF level**. These are sorted, across all the nuclei, by how well the fitted γ connects them to a level already in the suite. Each label shows the mismatch and the final level, e.g. `16O: ENSDF 6129.89(4) keV 3-  (+0.21 keV to 16O 0 (0+))`. ENSDF levels above the top of the beam of the fit's run ([§8](#8-spectrum-markers)) are not suggested (they stay available as final levels).
 
   When the best ENSDF match is within the suggestion tolerance (2 keV by default), it is preselected together with its final level. A new or ENSDF initial level takes its energy from this transition's fits.
 - **Final level**: an existing suite level or an ENSDF level. An ENSDF final level is added to the suite with its ENSDF energy (manual).
@@ -306,7 +306,7 @@ The values with three decimals are NNDC energies with their uncertainties. The o
 
 The *Spectrum markers* box draws an arrow at the expected position of each peak on a 1D spectrum. For transitions, the position includes the recoil and Doppler shift for the detectors of the histogram; it uses the level energy measured so far, or the level's starting energy before any fit.
 
-- **Transitions**: of the nuclei in the run, labelled with the nucleus, e.g. `70Ge 1040→0` or `11B 5020→2125`, in blue. The arrow sits where the histogram's detectors see the γ ray (recoil + Doppler for that nucleus); the label keeps the level energies.
+- **Transitions**: of the nuclei in the run, from the levels its beam populates (see *Which levels the beam populates* below), labelled with the nucleus, e.g. `70Ge 1040→0` or `11B 5020→2125`, in blue. The arrow sits where the histogram's detectors see the γ ray (recoil + Doppler for that nucleus); the label keeps the level energies.
 - **SE/DE**: also mark the single- and double-escape peaks of the transitions already identified (a full-energy fit saved in any run), with dashed arrows labelled `SE …` and `DE …`. Unfitted transitions and lines get no escape markers.
 - **Lines**: the background lines, labelled with the line name and the marker energy (e.g. `40K 1460.8`, `208Tl SE 2103.5`), in gray. Hidden lines are not marked. With all 78 default lines the full spectrum is crowded; zoom in, or hide the lines you do not need.
 - **Green** marks a peak that already has a fit of that type for this run and detector group, so you can see at a glance what is left to fit.
@@ -322,7 +322,19 @@ Then click **Save fit result**: the save dialog will have the target and type pr
 
 **Only what the run's target can give:** when the run of the histogram has a target, its spectrum is marked with the background lines and with the transitions and branches of the nuclei in the run ([§6](#6-nuclei-and-level-schemes)): ⁷⁰Ge and ¹⁶O on a GeO₂ run, ¹¹B on a boron run. The save dialog and **Peak type and assignment…** suggest the same set. When the run is unknown or has no target, every nucleus is marked.
 
-**Beam window cut:** when the run (or the beam energy in the file name) is known, nothing above the top of its beam window (E_beam + 2·FWHM) is marked: no transition from a higher level, its escapes included, and no line above it. A level above it chosen in the branch combo gives a warning instead of markers.
+**Which levels the beam populates.** When the run of the histogram (or the beam energy in its file name) is known, only the transitions from a **populated** level are marked, escapes included:
+
+- A level is **excited** when the run's beam shape at the photon energy that excites it (the level energy plus the recoil, E + E²/2Mc²) is at least **5 % of the shape's maximum**. Change the threshold in the settings.
+- A level is **fed** when a populated level decays to it: through a suite transition, or as the beam-excited (feeding) level of a fit ([§11](#11-energies-and-the-recoil--doppler-correction)). Fed levels are marked like excited ones; hovering over a marker tells which it is.
+- A transition with a fit in this run is always marked, populated or not.
+
+The beam shape is the one the run's flux uses ([§12](#12-beam-flux)): the measured shape within its range, or its fit when **Use: its fit** is chosen. Without a measured shape, it is a Gaussian of the run's FWHM (or of the default FWHM in the settings), centred on the beam energy. A histogram whose file only gives a beam energy, with no run, also gets that Gaussian. If the run's shape can't be used (file missing, stale fit), the Gaussian is used and a warning is printed once.
+
+Example, ¹¹B runs at 6.77 and 7.23 MeV with their Horst unfoldings: at 7.23 MeV the 7285 keV level is excited (92 %), the 6741 and 6791 keV levels are not (0.6 % and 2.4 %), and the 5020, 4445 and 2125 keV levels are fed from 7285. So the 7.23 MeV spectra show 7285→0, 7285→4445, 7285→5020, 5020→0, 5020→2125, 4445→0 and 2125→0, but not 6741→0 or 6791→0.
+
+The **top of the beam** is the highest energy where the shape still reaches the threshold. No background line above it is marked; transitions from a level above it are not suggested, and neither are ENSDF levels above it in the new-transition dialog. A level above it chosen in the branch combo gives a warning instead of markers.
+
+When the run is unknown, every level counts as populated.
 
 If the detectors of the histogram aren't defined in the suite, the transition markers are drawn without the Doppler shift (cos θ = 0) and a warning is printed.
 
@@ -330,10 +342,10 @@ If the detectors of the histogram aren't defined in the suite, the transition ma
 
 The second row of the box marks where a level *could* decay to a lower level that it has no transition to yet. Use it to look for weak branches. Turn on **Branches of** and choose which levels decay in the combo:
 
-- **levels in the beam window** (default): the levels of the run's nuclei within E_beam ± 2·FWHM of the histogram's run. Two FWHM keep the weak lines of levels at the edges of the beam profile. The FWHM is the run's beam FWHM, or, when the run has none, a percentage of the beam energy set in the suite settings (3% by default).
+- **levels excited by the beam** (default): the levels of the run's nuclei that the histogram's run excites (beam shape at least the threshold, see above). Levels that are only fed are not included.
 - **a single level**: pick it in the combo (entries start with the nucleus). While the combo is on a single level, clicking a level in the tree also selects it there.
 
-The final levels are the levels of the same nucleus below the decaying one, except those it already has a transition to, and except levels inside the beam window themselves: a decay between two beam-excited levels is too weak to see. Two checkboxes narrow or widen this:
+The final levels are the levels of the same nucleus below the decaying one, except those it already has a transition to, and except levels the beam excites themselves: a decay between two beam-excited levels is too weak to see. Two checkboxes narrow or widen this:
 
 - **ENSDF**: also the ENSDF adopted levels that aren't in the suite yet, drawn in magenta and labelled `(ENSDF)`. In a dense level scheme this adds many markers (over 100 for one 6.7 MeV level in ⁷⁰Ge), so use it with a single level and zoom in.
 - **Jpi rule** (on by default): keep only decays possible as a dipole (E1/M1, no 0 → 0) or E2 (ΔJ = 2, same parity). A level with no or unparsable J^π is always kept; a list like `(1,2)+` is kept if any value fits.
@@ -665,7 +677,8 @@ The **Settings** button opens these fields:
 | keV per unit of the captured beam energy | 1000 | `6.77` MeV → 6770 keV. |
 | Transition suggestion tolerance (keV) | 2 | Window for pre-selecting a transition or line in the save dialog, and an ENSDF level in a new transition. |
 | Half-width of a fit started from a marker (keV) | 8 | Fit range around a marker's expected position, used when the suite has no earlier fit of that peak. |
-| Beam FWHM when a run has none (% of the beam energy) | 3 | Beam window E_beam ± 2·FWHM: branch markers; its top is the upper limit for markers, suggested transitions and ENSDF levels. |
+| Beam FWHM when a run has neither a FWHM nor a beam shape (% of the beam energy) | 3 | Gaussian beam used to decide which levels a run excites ([§8](#8-spectrum-markers)). |
+| A level is excited when the beam shape at its energy reaches (% of its maximum) | 5 | Excited levels, and the top of the beam, for markers, branch markers and suggestions ([§8](#8-spectrum-markers)). |
 | Warn when the beam-shape FWHM differs from the run's by more than (%) | 5 | Tolerance of the FWHM check in [§12](#12-beam-flux). |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
@@ -736,7 +749,8 @@ The converted suite is saved as format 2 at once.
 | Efficiency- and live-time-corrected yields | Phase 2 (planned) |
 | Polarization asymmetry plots (horizontal vs. vertical, user-selectable ratio) | Phase 2 (planned) |
 | C1: spectrum markers (transitions, escapes, lines; fitted status; click to fit) | ✅ Phase 2 |
-| Branch markers: possible decays of a level (beam window or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
+| Branch markers: possible decays of a level (levels excited by the beam or chosen level, suite/ENSDF final levels, J^π rule) | ✅ |
+| Markers and suggestions only from the levels a run's beam excites (beam shape ≥ 5 % of its maximum) or feeds | ✅ |
 | C3: peak types (SE, DE, sum) attached to their transition, background lines (show/hide), calibration check | ✅ Phase 2 |
 | Several nuclei per suite, each with its ENSDF level scheme; markers, suggestions and new transitions limited to the nuclei of the run's target; format-1 target lines moved to their nucleus | ✅ |
 | C5: duplicate guard per target, peak type, run and detectors, on saving and on reassigning | ✅ Phase 2 |
