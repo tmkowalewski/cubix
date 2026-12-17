@@ -72,6 +72,7 @@ class CXSuiteManager : public TGVerticalFrame
         int choice;  ///< transition id, or CXSuiteSaveDialog::LineChoice(line id)
         int type;    ///< index in CXAnalysisSuite::PeakTypes()
         double diff; ///< fitted - expected position (keV)
+        bool populated = true; ///< transition from a level the run's beam excites or feeds (always true for lines)
     };
 
     struct TreeRef
@@ -97,7 +98,7 @@ class CXSuiteManager : public TGVerticalFrame
     TGCheckButton *fMarkLines       = nullptr;
     TGCheckButton *fMarkAuto        = nullptr;
     TGCheckButton *fMarkBranches    = nullptr; ///< candidate decays of a level to the lower levels
-    TGComboBox *fBranchLevel        = nullptr; ///< 0: levels in the beam window, else level id + 1
+    TGComboBox *fBranchLevel        = nullptr; ///< 0: levels excited by the beam, else level id + 1
     TGCheckButton *fBranchENSDF     = nullptr; ///< also ENSDF levels as final levels
     TGCheckButton *fBranchJpi       = nullptr; ///< spin-parity selection rule
 
@@ -130,6 +131,7 @@ class CXSuiteManager : public TGVerticalFrame
     TH2 *fCoverageHist = nullptr;
 
     std::map<std::string, std::vector<CXENSDFLevel>> fENSDFCache; //! adopted levels of each nucleus, once read
+    std::set<std::string> fProfileWarnings; //! beam-profile warnings already shown
 
   public:
     CXSuiteManager(const TGCompositeFrame *MotherFrame, UInt_t w, UInt_t h);
@@ -163,7 +165,7 @@ class CXSuiteManager : public TGVerticalFrame
     void ToggleFluxOverlay(TVirtualPad *pad, TH1 *hist, int run_id = -1);
     void FitPendingMarker();
     void RedrawMarkers();
-    //! candidate decays of the chosen level (or of the levels in the beam window) to the lower levels; returns how many
+    //! candidate decays of the chosen level (or of the levels excited by the beam) to the lower levels; returns how many
     int DrawBranchMarkers(TVirtualPad *pad, TH1 *h, const std::vector<std::string> &dets, int run_id);    ///< redraws the markers of the selected pad if it has some (marker options changed)
     void FillBranchLevels(); ///< levels of the branch combo
     void BranchOptionChanged() { RedrawMarkers(); }
@@ -252,8 +254,14 @@ class CXSuiteManager : public TGVerticalFrame
     //! Adds a level of the nucleus with the ENSDF energy, J^pi (unless jpi is given) and the ENSDF link; returns its id
     int AddENSDFLevel(const std::string &nucleus, const CXENSDFLevel &e, const std::string &jpi = "");
 
-    //! Transitions and known lines sorted by the distance between their expected peak position (best peak type) and e
-    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, double emax = -1., int run_id = -1);
+    //! Transitions and known lines sorted by the distance between their expected peak position (best peak type) and e.
+    //! With a known beam profile: no transition from a level above the top of the beam, and the transitions from the
+    //! levels the beam excites or feeds first. run_id >= 0: only the nuclei of its target
+    std::vector<Suggestion> SuggestTargets(double e, const std::vector<std::string> &dets, const CXBeamProfile *profile = nullptr,
+                                           int run_id = -1);
+    //! Beam profile of a run, else a Gaussian one of the beam energy (not known when beam <= 0); warns once when the
+    //! run's beam shape could not be used
+    CXBeamProfile BeamProfileOf(int run_id, double beam = 0.);
     TString SuggestionLabel(const Suggestion &s);
     std::vector<int> SortedLevels(const std::string &nucleus = ""); ///< by nucleus (suite order), then energy
 

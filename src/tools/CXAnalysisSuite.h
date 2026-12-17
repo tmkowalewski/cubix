@@ -18,6 +18,8 @@
 
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -95,7 +97,9 @@ struct CXSuiteSettings
     double beam_energy_unit = 1000.; ///< factor converting the captured beam energy into keV
     double match_tolerance  = 2.;    ///< keV, for the transition suggestions
     double marker_fit_halfwidth = 8.; ///< keV, half-width of the fit range started from a spectrum marker (no previous fit)
-    double beam_fwhm_rel = 0.03;      ///< relative beam FWHM used when a run has none (branch markers: levels within E_beam +- FWHM)
+    double beam_fwhm_rel = 0.03;      ///< relative beam FWHM used when a run has neither a FWHM nor a beam shape
+    double excitation_threshold = 0.05; ///< a level is excited by a run's beam when the beam shape at its energy is at
+                                        ///< least this fraction of the shape's maximum (see CXBeamProfile)
     bool apply_recoil       = true;  ///< recoil + Doppler correction of the level energies
     double flux_fwhm_tolerance = 0.05; ///< relative difference between the measured and the given beam FWHM that is flagged
     std::string det_sums; ///< detector sums last created in the run files ("C1+C5, C3+C7, B2"), see CXSuiteDetSums.h
@@ -111,6 +115,22 @@ struct CXSuiteRun
     std::string notes;
     CXRunFlux flux; ///< beam flux (monitor counts, run time, beam shape and the gammas per keV)
     int target_id = -1; ///< target in the beam during the run, -1: not set
+};
+
+/// Energy distribution of a run's beam, for deciding which levels it excites: the shape the run's flux uses (the
+/// measured shape in its range, or its fit, as chosen in the run's flux), else a Gaussian of the run's FWHM (else of
+/// settings.beam_fwhm_rel). Weights are relative to the maximum of that shape.
+struct CXBeamProfile
+{
+    bool known = false;           ///< false: no beam energy, every level counts as excited
+    std::shared_ptr<TH1> shape;   ///< keV axis
+    double peak = 0.;             ///< maximum bin content of shape
+    double top  = 0.;             ///< highest energy whose weight reaches the excitation threshold (keV)
+    double threshold = 0.05;      ///< settings.excitation_threshold when it was made
+    std::string source;           ///< "measured beam shape", "fit of the beam shape", "Gaussian, FWHM 350 keV"
+    std::string warning;          ///< why the run's own choice could not be used (empty: none)
+    /// Beam intensity at a photon energy (keV) relative to the maximum, in [0, 1]; 0 outside the shape
+    double Weight(double e_keV) const;
 };
 
 struct CXSuiteDetector
@@ -252,6 +272,19 @@ class CXAnalysisSuite
     /// Levels excited by the beam: E_beam +- 2 FWHM (the run's, else settings.beam_fwhm_rel). False: beam energy unknown
     bool GetBeamWindow(double beam_energy, double beam_fwhm, double &lo, double &hi) const;
     bool GetBeamWindow(int run_id, double &lo, double &hi);
+    /// Beam profile of a run (cached until ClearBeamProfiles); an unknown run gives a profile that is not known
+    const CXBeamProfile &GetBeamProfile(int run_id);
+    /// Gaussian beam profile of a beam energy without a run (FWHM: settings.beam_fwhm_rel); not known if e <= 0
+    CXBeamProfile MakeBeamProfile(double beam_energy, double beam_fwhm = 0.) const;
+    /// Forgets the cached beam profiles (after a change of the runs, their flux or the settings)
+    void ClearBeamProfiles() { fBeamProfiles.clear(); }
+    /// Weight of a level in a beam profile: the profile at the photon energy that excites it (level energy + recoil)
+    double ExcitationWeight(int level_id, const CXBeamProfile &profile);
+    /// Levels populated in a run of this profile, among the levels of the given nuclei: the excited ones (weight >=
+    /// threshold, also returned in direct when given) and every level below them reached through the suite's
+    /// transitions or the feeding levels of the fits. Every level of these nuclei when the profile is not known.
+    std::set<int> PopulatedLevels(const CXBeamProfile &profile, const std::vector<std::string> &nuclei,
+                                  std::set<int> *direct = nullptr);
     CXSuiteDetector *GetDetector(const std::string &name); ///< case insensitive
     CXSuiteLevel *GetLevel(int id);
     CXSuiteTransition *GetTransition(int id);
@@ -384,6 +417,13 @@ class CXAnalysisSuite
     static double MassFromU(double mass_u);  ///< u -> keV
 
   private:
+    struct CachedProfile
+    {
+        std::string key; ///< what it was made from; made again when that changes
+        CXBeamProfile profile;
+    };
+    std::map<int, CachedProfile> fBeamProfiles;
+    std::string BeamProfileKey(const CXSuiteRun &run) const;
     std::map<std::string, double> fMassCache; ///< NucleusMass() of the nuclei other than the suite nucleus
 };
 
