@@ -268,7 +268,14 @@ Lines come in two kinds:
 - **Background/contaminant lines** have no nucleus. The **Background/Contaminant Lines** folder lists them, and they can appear in every run.
 - **Target lines** have a nucleus (`11B`, `16O`…). Each one is listed under every target holding that element, in the **Targets** folder: a `16O` line appears under a GeO₂ target. A target line is only marked and suggested in the runs whose target holds that element (see [§8](#8-spectrum-markers)). A target line whose element no target holds stays in the background/contaminant folder, so it isn't lost.
 
-Each line shows its fits, and its details give each fit's deviation (fitted position + escape energy − line energy) and their weighted mean. That mean is a quick check of the energy calibration.
+A line's **energy is the γ energy at rest**, as in ENSDF (emission recoil included).
+
+- A **background/contaminant line** comes from nuclei at rest. It is marked and suggested at that energy in every detector.
+- A **target line** is emitted by a nucleus the beam has just excited, so it is shifted like a transition of the suite nucleus: recoil + Doppler, using the mass of the line's nucleus and the detector angle ([§11](#11-energies-and-the-recoil--doppler-correction)). For 11B the shift is about 2.5 keV × cos θ: the 5018.98 keV line is expected at 5017.56 keV in B2 (θ = 125.3°), 5017.24 keV at 135°, and 5018.98 keV at 90°. The markers, the save-dialog suggestions and the deviations below all use this expected energy. A marker is placed where the spectrum's detectors see the line, but its label keeps the rest energy the line is known by (`11B 5018.98`); its tooltip gives the expected position. The line's details list the expected energy for every detector.
+- By default a target line is taken as the **ground-state decay of the level the beam excited**. For a cascade line (for example 11B 5020 → 2125 keV), give the level the beam excites in **Edit line…** (*Target line: level excited by the beam*): its photon's momentum sets the Doppler shift.
+- With *Recoil + Doppler correction* off in the settings, every line stays at its rest energy.
+
+Each line shows its fits, and its details give each fit's deviation (fitted position + escape energy − expected energy) and their weighted mean. That mean is a quick check of the energy calibration.
 
 A new suite starts with the 78 natural room-background lines seen in the background run (kind `background`; the notes give the decay chain):
 
@@ -704,6 +711,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - Uncertainties are **statistical only**. Energy-calibration uncertainty isn't added yet.
 - χ²ν > 1 is shown but doesn't inflate the uncertainty of the weighted mean.
 - The beam-excited level of a cascade fit must be set by hand.
+- Every target line is treated as emitted by a beam-excited nucleus. A target-element line from another process (e.g. activation, a nucleus at rest) would be marked with a Doppler shift it doesn't have: enter it without a nucleus instead.
 - Run guessing by beam energy can't tell targets apart: e.g. `Empty_6.77MeV` matches the 70Ge 6.77 MeV run. Check the run in the save dialog; the dialog shows the file name.
 - The flux posterior includes the errors of C(E), the monitor counts, the efficiency, the transmission and the live fraction. The beam shape (measured or fitted) and the run time are treated as exact: the fit's parameter errors are shown but not propagated.
 

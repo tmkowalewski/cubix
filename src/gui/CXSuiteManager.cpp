@@ -994,8 +994,13 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
           << (o->feeding_level_id >= 0 ? fSuite->LevelLabel(o->feeding_level_id) : string("the initial level (direct)")) << "\n";
         if (!o->fit.workspace.empty()) s << "Workspace: " << o->fit.workspace << "\n";
         if (auto *k = fSuite->GetKnownLine(o->known_line_id); k && !fSuite->GetTransition(o->transition_id))
-            s << "Line " << FormatValue(k->energy, k->energy_err, 3) << " keV: E + escape - line = "
-              << FormatValue(o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - k->energy, o->peak.centroid_err) << " keV\n";
+        {
+            double ek = fSuite->ExpectedLineEnergy(*k, o->detectors);
+            s << "Line " << FormatValue(k->energy, k->energy_err, 3) << " keV"
+              << (k->nucleus.empty() ? string() : string(Form(" (expected %.2f keV for %s)", ek, CXAnalysisSuite::GroupName(o->detectors).c_str())))
+              << ": E + escape - expected = "
+              << FormatValue(o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - ek, o->peak.centroid_err) << " keV\n";
+        }
         if (!o->notes.empty()) s << "Notes: " << o->notes << "\n";
         break;
     }
@@ -1020,12 +1025,21 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
             }
             s << "\n";
         }
-        s << "Fits (position + escape energy - line energy):\n";
+        if (!k->nucleus.empty())
+        {
+            s << "Emitted by " << k->nucleus << " nuclei excited by the beam: recoil + Doppler shifted ("
+              << (k->beam_level < 0. ? string("ground-state decay of the excited level")
+                                     : string(Form("the beam excites the %.1f keV level", k->beam_level)))
+              << (fSuite->fSettings.apply_recoil ? "" : "; correction off in the settings") << ")\n";
+            for (auto &d : fSuite->fDetectors)
+                s << "  expected in " << d.name << " (theta " << d.theta << " deg): " << Form("%.2f", fSuite->ExpectedLineEnergy(*k, {d.name})) << " keV\n";
+        }
+        s << "Fits (position + escape energy - expected energy):\n";
         double sw = 0., swx = 0.;
         for (int oid : fSuite->GetObservationsOfKnownLine(k->id))
         {
             auto *o   = fSuite->GetObservation(oid);
-            double d  = o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - k->energy;
+            double d  = o->peak.centroid + CXAnalysisSuite::EscapeEnergy(o->peak_type) - fSuite->ExpectedLineEnergy(*k, o->detectors);
             double de = sqrt(o->peak.centroid_err * o->peak.centroid_err + k->energy_err * k->energy_err);
             string tag = CXAnalysisSuite::PeakTypeTag(o->peak_type);
             s << "  #" << o->id << (tag.empty() ? "" : " [" + tag + "]") << " " << fSuite->RunLabel(o->run_id) << " "
@@ -1872,7 +1886,7 @@ vector<CXSuiteManager::Suggestion> CXSuiteManager::SuggestTargets(double e, cons
         if (fSuite->GetExpectedGammaEnergy(t, dets, eg)) best(t.id, eg, fSuite->IsIdentified(t.id));
     }
     for (auto &k : fSuite->fKnownLines)
-        if (fSuite->LineInRun(k, run_id)) best(CXSuiteSaveDialog::LineChoice(k.id), k.energy, false);
+        if (fSuite->LineInRun(k, run_id)) best(CXSuiteSaveDialog::LineChoice(k.id), fSuite->ExpectedLineEnergy(k, dets), false);
     sort(v.begin(), v.end(), [](const Suggestion &a, const Suggestion &b) { return fabs(a.diff) < fabs(b.diff); });
     return v;
 }
@@ -1933,6 +1947,7 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     TString notes   = k->notes;
     TString nucleus = k->nucleus;
     TString shown   = k->shown ? "yes" : "no";
+    TString beam    = k->beam_level >= 0. ? TString(Form("%g", k->beam_level)) : TString();
 
     auto *diag = new CXDialogBox(DialogParent(), k->name.empty() ? "New line" : Form("Line %s", k->name.c_str()));
     diag->Add("Name (ex: 40K, 11B)", name);
@@ -1940,6 +1955,7 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     diag->Add("Energy uncertainty (keV)", err);
     diag->AddCombo("Kind", kind, {"background", "contaminant", "calibration", "other"});
     diag->Add("Nucleus of a target (ex: 11B; empty: background/contaminant line)", nucleus);
+    diag->Add("Target line: level excited by the beam (keV; empty: the line is its ground-state decay)", beam);
     diag->AddCombo("Shown as a spectrum marker", shown, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
@@ -1966,6 +1982,13 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
         }
         nuc = to_string(A) + symbol;
     }
+    double bl = -1.;
+    beam      = beam.Strip(TString::kBoth);
+    if (!beam.IsNull() && (!ParseDouble(beam, bl) || bl < e))
+    {
+        gbash_color->ErrorMessage("Invalid level excited by the beam: it must be at least the line energy");
+        return kFALSE;
+    }
     k             = fSuite->GetKnownLine(line_id);
     k->name       = name.Data();
     k->energy     = e;
@@ -1974,6 +1997,7 @@ Bool_t CXSuiteManager::EditKnownLine(int line_id)
     k->notes      = notes.Data();
     k->nucleus    = nuc;
     k->shown      = (shown != "no");
+    k->beam_level = bl;
     return kTRUE;
 }
 
@@ -2690,12 +2714,16 @@ void CXSuiteManager::DrawMarkersOnPad(TVirtualPad *pad)
             {
                 if (emax >= 0. && k.energy > emax) continue;
                 if (!k.shown || !fSuite->LineInRun(k, run_id)) continue; // hidden, or not from the target of this run
-                double e    = k.energy - CXAnalysisSuite::EscapeEnergy(type);
+                // a target line is emitted by a nucleus the beam excited: recoil + Doppler shifted like a transition
+                double e    = fSuite->ExpectedLineEnergy(k, dets) - CXAnalysisSuite::EscapeEnergy(type);
                 string tag  = CXAnalysisSuite::PeakTypeTag(type);
-                TString lab = Form("%s%s %.1f", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(), e);
+                // labelled with the rest energy (how the line is named), placed where these detectors see it
+                TString lab = Form("%s%s %.7g", tag.empty() ? "" : (tag + " ").c_str(), k.name.c_str(),
+                                   k.energy - CXAnalysisSuite::EscapeEnergy(type));
                 bool done   = fitted(-1, k.id, type);
-                TString info = Form("%sline %s: %.2f keV -- click to fit", tag.empty() ? "" : (tag + " of ").c_str(),
-                                    fSuite->KnownLineLabel(k.id).c_str(), e);
+                TString info = Form("%sline %s: %s%.2f keV%s -- click to fit", tag.empty() ? "" : (tag + " of ").c_str(),
+                                    fSuite->KnownLineLabel(k.id).c_str(), k.nucleus.empty() ? "" : "expected at ", e,
+                                    k.nucleus.empty() ? "" : Form(" for %s", group.empty() ? "?" : group.c_str()));
                 draw(CXSuiteMarker::kKnownLine, k.id, type, e, lab, info, done, kGray + 2);
             }
     if (fMarkBranches->GetState() == kButtonDown && nucleus_in_run) n += DrawBranchMarkers(pad, h, dets, run_id);

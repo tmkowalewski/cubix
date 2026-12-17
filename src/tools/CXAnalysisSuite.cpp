@@ -822,6 +822,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             k.name       = jk.value("name", string());
             k.energy     = jk.value("energy_keV", 0.);
             k.energy_err = jk.value("energy_err_keV", 0.);
+            k.beam_level = jk.value("beam_level_keV", -1.);
             k.kind       = jk.value("kind", string("background"));
             k.notes      = jk.value("notes", string());
             k.nucleus    = jk.value("nucleus", string());
@@ -961,6 +962,7 @@ bool CXAnalysisSuite::Save(string &error) const
                              {"name", k.name},
                              {"energy_keV", k.energy},
                              {"energy_err_keV", k.energy_err},
+                             {"beam_level_keV", k.beam_level},
                              {"kind", k.kind},
                              {"notes", k.notes},
                              {"nucleus", k.nucleus},
@@ -1561,6 +1563,28 @@ double CXAnalysisSuite::ExpectedGammaEnergy(double ei, double ef, const vector<s
     double cost = GetCosTheta(dets, &ok);
     if (!ok) cost = 0.;
     return CXNRF::GammaEnergy(ei, ef, cost, fMass);
+}
+
+double CXAnalysisSuite::NucleusMass(const string &nucleus)
+{
+    if (ToUpper(nucleus) == ToUpper(fNucleus) && fMass > 0.) return fMass;
+    auto it = fMassCache.find(nucleus);
+    if (it != fMassCache.end()) return it->second;
+    bool from_db = false;
+    double m     = NuclearMassFromSymbol(nucleus, from_db); // A u when the database has no mass: shift off by ~1e-4
+    if (from_db) fMassCache[nucleus] = m;                  // retried later when the database was still loading
+    return m;
+}
+
+double CXAnalysisSuite::ExpectedLineEnergy(const CXSuiteKnownLine &line, const vector<string> &dets)
+{
+    if (line.nucleus.empty() || !fSettings.apply_recoil) return line.energy;
+    double M = NucleusMass(line.nucleus);
+    if (!(M > 0.)) return line.energy;
+    bool ok     = false;
+    double cost = GetCosTheta(dets, &ok);
+    if (!ok) cost = 0.;
+    return CXNRF::LineEnergy(line.energy, cost, M, line.beam_level);
 }
 
 namespace

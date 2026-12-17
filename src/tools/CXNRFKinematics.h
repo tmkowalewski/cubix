@@ -36,6 +36,12 @@ namespace CXNRF
     /// Inverse of GammaEnergy: energy of the decaying level Ei from the measured gamma-ray energy,
     /// for a given final level Ef (Ex < 0: the decaying level was excited by the beam).
     double InitialLevelEnergy(double Egamma, double Ef, double cosTheta, double Mc2, double Ex = -1.);
+
+    /// Energy at cosTheta of a gamma line whose energy for a nucleus at rest is Erest (emission recoil included, as
+    /// in ENSDF), emitted by a nucleus carrying the momentum of the beam photon that excited the level Ex.
+    /// Ex < 0: the line is the ground-state decay of the level the beam excited (exact, = GammaEnergyGS).
+    /// For a cascade line (Ex given) the decaying level is taken as Ex in the nucleus energy: the error is ~1e-8.
+    double LineEnergy(double Erest, double cosTheta, double Mc2, double Ex = -1.);
 } // namespace CXNRF
 
 #endif

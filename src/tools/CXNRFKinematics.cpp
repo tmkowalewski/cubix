@@ -76,4 +76,12 @@ double InitialLevelEnergy(double Egamma, double Ef, double cosTheta, double Mc2,
     return Ei;
 }
 
+double LineEnergy(double Erest, double cosTheta, double Mc2, double Ex)
+{
+    // level of a ground-state decay with this energy at rest (photon momentum 0: Ex = 0 in Denominator)
+    if (Ex < 0.) Ex = InitialLevelEnergy(Erest, 0., cosTheta, Mc2, 0.);
+    // E(theta) (E_N - Pc cos) = E_rest (Mc2 + Ei): the numerator (Mc2+Ei)^2 - (Mc2+Ef)^2 is the same
+    return Erest * 2. * (Mc2 + Ex) / Denominator(Ex, Ex, cosTheta, Mc2);
+}
+
 } // namespace CXNRF

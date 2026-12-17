@@ -15,6 +15,7 @@
 #ifndef CXAnalysisSuite_H
 #define CXAnalysisSuite_H
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -168,6 +169,9 @@ struct CXSuiteKnownLine
     std::string notes;
     std::string nucleus; ///< nucleus of a target emitting the line ("11B"); empty: background/contaminant line
     bool shown = true;   ///< drawn as a spectrum marker
+    /// Target line (nucleus set): level excited by the beam (keV) whose momentum Doppler shifts the line; < 0: the
+    /// line is the ground-state decay of the excited level itself
+    double beam_level = -1.;
 };
 
 struct CXSuiteObservation
@@ -302,6 +306,11 @@ class CXAnalysisSuite
     bool GetExpectedGammaEnergy(const CXSuiteTransition &tr, const std::vector<std::string> &dets, double &eg);
     /// Expected gamma energy between two level energies (recoil + Doppler for these detectors when enabled)
     double ExpectedGammaEnergy(double ei, double ef, const std::vector<std::string> &dets);
+    /// Expected energy of a line seen by a detector group: a target line (nucleus set) is emitted by a nucleus the
+    /// beam excited, so it gets the recoil + Doppler shift with the mass of its nucleus; a background line does not
+    double ExpectedLineEnergy(const CXSuiteKnownLine &line, const std::vector<std::string> &dets);
+    /// Nuclear rest energy (keV) of a nucleus ("11B"): the suite's mass for the suite nucleus, else the tkn database
+    double NucleusMass(const std::string &nucleus);
     /// Spin-parity selection rule for a candidate decay: dipole (E1/M1, no 0 -> 0) or E2 (same parity).
     /// Unknown or unparsable J^pi is allowed. Several values ("(1,2)+") are allowed when one of them is.
     static bool DecayAllowed(const std::string &jpi_i, const std::string &jpi_f);
@@ -339,6 +348,9 @@ class CXAnalysisSuite
     static std::vector<CXENSDFLevel> GetENSDFLevels(const std::string &nucleus);
     static double MassToU(double mass_keV);  ///< keV -> atomic mass units (u)
     static double MassFromU(double mass_u);  ///< u -> keV
+
+  private:
+    std::map<std::string, double> fMassCache; ///< NucleusMass() of the nuclei other than the suite nucleus
 };
 
 #endif
