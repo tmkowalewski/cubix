@@ -33,6 +33,8 @@
 
 #include "CXMainWindow.h"
 
+#include <functional>
+#include "TTimer.h"
 #include <thread>
 #include <chrono>
 
@@ -759,6 +761,36 @@ void CXMainWindow::CloseTab(TGTab *tab, Int_t tabnr)
         DoTab(fCanvasTab->GetCurrent());
 }
 
+void CXMainWindow::RefreshTitles(TCanvas *canvas)
+{
+    // ROOT sizes a histogram's title box when it is first painted, and keeps that box. A canvas restored in a tab that
+    // was not shown yet was painted before it had its size: the box (and its auto-sized text) came out far too big.
+    // Removing it makes the next paint build it again, now with the real size of the canvas.
+    if (canvas == nullptr || fStaleTitles.erase(canvas) == 0)
+        return;
+    std::function<void(TVirtualPad *)> clean = [&](TVirtualPad *pad) {
+        TList *list = pad->GetListOfPrimitives();
+        while (TObject *title = list->FindObject("title"))
+        {
+            list->Remove(title);
+            delete title;
+        }
+        for (TObject *o : *list)
+            if (auto *sub = dynamic_cast<TVirtualPad *>(o))
+                clean(sub);
+        pad->Modified();
+    };
+    clean(canvas);
+}
+
+void CXMainWindow::RefreshShownTitles()
+{
+    if (fCanvas == nullptr || fStaleTitles.count(fCanvas) == 0)
+        return;
+    RefreshTitles(fCanvas);
+    fCanvas->Update();
+}
+
 void CXMainWindow::DoTab(Int_t tabnr)
 {
     auto *canvas = dynamic_cast<CXCanvas *>(fListOfCanvases->At(tabnr));
@@ -769,6 +801,7 @@ void CXMainWindow::DoTab(Int_t tabnr)
     if (fCanvas->GetUniqueID() == 666)
         fSelectedPad = fCanvas->cd(1);
     fCanvas->SetSelectedPad((TPad *)fSelectedPad);
+    RefreshTitles(fCanvas);
     fCanvas->Update();
 
     //------- Editor -----------
@@ -2577,6 +2610,7 @@ Bool_t CXMainWindow::RestoreSession()
         else
             NewTab(sc.nx, sc.ny, sc.name);
         CXCanvas *c = fCanvas;
+        fStaleTitles.insert(c); // drawn before its tab was shown: rebuild the titles when it is
         if (sc.current)
             current = c;
         for (size_t ip = 0; ip < sc.pads.size(); ip++)
@@ -2654,6 +2688,10 @@ Bool_t CXMainWindow::RestoreSession()
             DoTab(idx);
         }
     }
+    // the tab shown now gets its size only once the window is laid out: rebuild its titles a little later
+    if (fCanvas)
+        fStaleTitles.insert(fCanvas);
+    TTimer::SingleShot(500, "CXMainWindow", this, "RefreshShownTitles()");
     if (!file.IsNull() || nhists)
         gbash_color->InfoMessage(Form("Last session restored: %d canvas tab(s), %d histogram(s)%s", (int)canvases.size(), nhists,
                                       nmissing ? Form(", %d not found", nmissing) : ""));

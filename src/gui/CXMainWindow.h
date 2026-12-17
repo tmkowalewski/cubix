@@ -132,6 +132,7 @@ protected:
     TVirtualPad *fSelectedPad = nullptr;
 
     TList *fListOfCanvases = nullptr;
+    std::set<TCanvas *> fStaleTitles; //! canvases restored from the session whose titles are rebuilt when first shown
 
     TGVerticalFrame *fVFLeft = nullptr;
     TGVerticalFrame *fVFRight = nullptr;
@@ -251,6 +252,10 @@ public:
     //! Opens or closes the tool tab of that name (Files, WS Manager, 1DPlayer...)
     void ToggleToolTab(const TString &name);
     void DoTab(Int_t tabnr = 0);
+    //! Rebuilds the histogram titles of a canvas restored from the session, the first time its tab is shown
+    void RefreshTitles(TCanvas *canvas);
+    //! Slot: RefreshTitles of the canvas shown, once the window is laid out after a session restore
+    void RefreshShownTitles();
 
     void DoDraw(TObject *obj, TString DrawOpt);
 
