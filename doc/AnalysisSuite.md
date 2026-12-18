@@ -113,10 +113,11 @@ The chosen file becomes the run's first file. The list of ROOT files that belong
 
 | Field | Meaning |
 |---|---|
-| Name | Upper case, e.g. `C1`. Renaming a detector also updates every fit that uses it. |
+| Name | Upper case, e.g. `C1`. Renaming a detector also updates every fit that uses it, and keeps its efficiency, reference rate and live times. |
 | Theta (deg) | Polar angle to the beam axis +z, in [0, 180]. |
 | Phi (deg) | Azimuth measured from +x. |
 | Distance (cm) | 0 if unknown. Stored for later use. |
+| Live time: 1460.82 keV rate in the background runs (counts/s) | Reference rate of the live-time line in this detector, with its error. 0: not set. See [Live time](#live-time). |
 | Notes | Free text. |
 
 The θ of each detector drives the Doppler correction: a detector group uses the **mean cos θ** of its detectors.
@@ -166,6 +167,32 @@ Fits imported as a TF1 with an earlier cubix (e.g. from the toolkit's `all_optio
 A detector with an efficiency shows `(efficiency)` in the tree, and its details show the fit's summary. The efficiency isn't used anywhere else yet: efficiency-corrected yields will use it.
 
 With few points, or points over a short energy range, nothing constrains the RadWare high-energy branch. B1 of the 70Ge array, for example, has only 56Co points from 788 to 3612 keV. The extrapolated efficiency then depends on the fit and its band is unreliable: compare it with the scaled simulation.
+
+### Live time
+
+The live fraction of each detector in a run comes from the room-background line of 40K at 1460.82 keV. That line's rate does not depend on the beam, so its rate in a run, compared with its rate in the background runs, measures the detector's live fraction:
+
+f_L = (A / t) / R_bkg, σ_f = f_L √((σ_A/A)² + (σ_R/R_bkg)²)
+
+- **A** is the area of the 1460 keV peak fitted in the run's spectrum of that detector. Fit the peak and save it as the 40K background line, with peak type *full-energy* and that single detector. Fits of detector sums and excluded fits are ignored. When a run and detector have several such fits, the latest is used, with a warning.
+- **t** is the run time, the one the beam flux uses. It is read from the file's `run_info/run_time` when the run has none yet, or entered in **Beam flux…**. It is treated as exact.
+- **R_bkg** is the detector's reference rate, entered in **Edit detector…** with its error: the rate of the same line in your background runs.
+
+Right-click a run and choose **Live time…**. The window lists every detector:
+- the 1460 keV fit used (area and fit number);
+- its rate;
+- the reference rate;
+- the live fraction from the fit;
+- an **Override** with its error, which replaces that live fraction for this run when you fill it in (between 0 and 1.5);
+- the value **Used**, marked *fit* or *manual*.
+
+Below the table, the window says why a value is missing (no fit, no run time, no reference rate). It also warns when a value is above 1. The window isn't modal:
+- **Refresh** recomputes after you save new fits or change a reference rate;
+- **Use the fits** clears the overrides of the detectors that have a value from a fit;
+- **Clear overrides** clears them all;
+- **OK** saves the overrides.
+
+The run's details pane lists the live fraction used for each detector. The live times are stored and shown only for now: the live-time-corrected yields will use them. The line's energy is a suite setting ([§14](#14-suite-settings-and-naming-rules)); a fit counts when its background line is within 1 keV of it.
 
 ### Detector sums
 
@@ -430,7 +457,7 @@ Fits not attached to any transition or line are listed under **Unassigned fits**
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**; a detector's menu also has **Efficiency…** ([§4](#detector-efficiency)). Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)), and **Detector sums…** ([§4](#detector-sums)). The run's line in the tree and its details show its target.
+Right-click for **Edit…** and **Delete**; a detector's menu also has **Efficiency…** ([§4](#detector-efficiency)). Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)), **Live time…** ([§4](#live-time)) and **Detector sums…** ([§4](#detector-sums)). The run's line in the tree and its details show its target.
 
 ---
 
@@ -722,6 +749,7 @@ The **Settings** button opens these fields:
 | Beam FWHM when a run has neither a FWHM nor a beam shape (% of the beam energy) | 3 | Gaussian beam used to decide which levels a run excites ([§8](#8-spectrum-markers)). |
 | A level is excited when the beam shape at its energy reaches (% of its maximum) | 5 | Excited levels, and the top of the beam, for markers, branch markers and suggestions ([§8](#8-spectrum-markers)). |
 | Warn when the beam-shape FWHM differs from the run's by more than (%) | 5 | Tolerance of the FWHM check in [§12](#12-beam-flux). |
+| Live time: background line whose rate gives the live fraction (keV) | 1460.82 | The line of the live time ([§4](#live-time)). |
 | Recoil + Doppler correction | yes | See [§11](#11-energies-and-the-recoil--doppler-correction). |
 | Notes | | Free text. |
 
@@ -750,7 +778,8 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - A detector with an efficiency has an `efficiency` object: the RadWare `formula`, `par_names`, `params`, `param_errors`, `covariance` (n×n, row major), `range_keV`, `data_range_keV`, `method` (`least_squares` or `bayesian`), `chi2`, `ndf`, `points`, `acceptance`, `cl`, `checks_passed`, the band (`band_keV`, `band_lo`, `band_hi`), `fitted_at` and `notes`.
 - `efficiency_calibration` holds the imported source data: the raw-counts `detectors` and `lines` (energy, intensity, source, counts per detector), the `simulation` curves by detector and area type, the `sources` exposures, the `capsules` and the `attenuation` coefficients, the `files` they came from, and the window's `settings` (simulation threshold, RadWare G, B, scale, method, MCMC steps, burn-in, band level).
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
-- `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`).
+- `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`); `settings.livetime_line_keV` the live-time line.
+- A detector with a live-time reference has `livetime_reference_rate_per_s` and `livetime_reference_rate_err_per_s`. Each run has `livetime_override`: the live fractions entered by hand, by detector, as `[value, error]`.
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
 - It also contains a `computed` section with the current level and transition energies, convenient for reading from a script. cubix recalculates these and doesn't read them back.
 - You can copy objects between suites by editing the JSON. Keep ids unique within each list.
@@ -803,6 +832,7 @@ The converted suite is saved as format 2 at once.
 | Beam flux corrections: *Beam flux* tree folder, MOLLY efficiency, absorbers target → MOLLY (with CSV import), live fraction, run time from run_info filled in automatically, flux in γ/s | ✅ |
 | Detector sums: add-back spectra of any detectors summed into `det_sums/` of a run's files (one run or all) | ✅ |
 | Detector efficiency: full-energy add-back ε(E) per detector from the efficiency toolkit's CSV files (absolute efficiencies as the toolkit, capsule attenuation, simulation scaled above a threshold), RadWare fit by least squares or Bayesian MCMC (one detector or all), plot and values | ✅ |
+| Live time per detector and run: 40K (1460 keV) rate in the run relative to a reference rate from the background runs, or entered by hand | ✅ |
 | Efficiency fitted from spectra fitted in cubix | Planned |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 

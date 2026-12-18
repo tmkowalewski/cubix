@@ -958,6 +958,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             s->fSettings.apply_recoil         = js.value("apply_recoil", s->fSettings.apply_recoil);
             s->fSettings.flux_fwhm_tolerance  = js.value("flux_fwhm_tolerance", s->fSettings.flux_fwhm_tolerance);
             s->fSettings.det_sums             = js.value("det_sums", s->fSettings.det_sums);
+            s->fSettings.livetime_line        = js.value("livetime_line_keV", s->fSettings.livetime_line);
         }
 
         for (auto &jr : j.value("runs", json::array()))
@@ -971,6 +972,9 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             r.notes = jr.value("notes", string());
             if (jr.contains("flux")) r.flux = RunFluxFromJSON(jr["flux"]);
             r.target_id = jr.value("target", -1);
+            const json overrides = jr.value("livetime_override", json::object());
+            for (auto &[det, v] : overrides.items())
+                if (v.is_array() && v.size() == 2) r.livetime_override[det] = {v[0].get<double>(), v[1].get<double>()};
             s->fRuns.push_back(r);
         }
         for (auto &jt : j.value("targets", json::array())) s->fTargets.push_back(TargetFromJSON(jt));
@@ -985,6 +989,8 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             d.distance = jd.value("distance_cm", 0.);
             d.notes    = jd.value("notes", string());
             if (jd.contains("efficiency")) d.efficiency = EfficiencyFromJSON(jd["efficiency"]);
+            d.livetime_ref_rate     = jd.value("livetime_reference_rate_per_s", 0.);
+            d.livetime_ref_rate_err = jd.value("livetime_reference_rate_err_per_s", 0.);
             s->fDetectors.push_back(d);
         }
         for (auto &jl : j.value("levels", json::array()))
@@ -1103,10 +1109,14 @@ bool CXAnalysisSuite::Save(string &error) const
                          {"excitation_threshold", fSettings.excitation_threshold},
                          {"apply_recoil", fSettings.apply_recoil},
                          {"flux_fwhm_tolerance", fSettings.flux_fwhm_tolerance},
-                         {"det_sums", fSettings.det_sums}};
+                         {"det_sums", fSettings.det_sums},
+                         {"livetime_line_keV", fSettings.livetime_line}};
 
     json runs = json::array();
     for (auto &r : fRuns)
+    {
+        json overrides = json::object();
+        for (auto &[det, v] : r.livetime_override) overrides[det] = {v.first, v.second};
         runs.push_back(json{{"id", r.id},
                             {"name", r.name},
                             {"beam_energy_keV", r.beam_energy},
@@ -1114,7 +1124,9 @@ bool CXAnalysisSuite::Save(string &error) const
                             {"files", r.files},
                             {"notes", r.notes},
                             {"flux", ToJSON(r.flux)},
-                            {"target", r.target_id}});
+                            {"target", r.target_id},
+                            {"livetime_override", overrides}});
+    }
     j["runs"] = runs;
     json targets = json::array();
     for (auto &t : fTargets) targets.push_back(ToJSON(t));
@@ -1127,6 +1139,11 @@ bool CXAnalysisSuite::Save(string &error) const
     {
         json jd{{"name", d.name}, {"theta_deg", d.theta}, {"phi_deg", d.phi}, {"distance_cm", d.distance}, {"notes", d.notes}};
         if (!d.efficiency.Empty()) jd["efficiency"] = ToJSON(d.efficiency);
+        if (d.livetime_ref_rate > 0.)
+        {
+            jd["livetime_reference_rate_per_s"]     = d.livetime_ref_rate;
+            jd["livetime_reference_rate_err_per_s"] = d.livetime_ref_rate_err;
+        }
         dets.push_back(jd);
     }
     j["detectors"] = dets;
@@ -1872,6 +1889,99 @@ void CXAnalysisSuite::RemoveDetector(const string &name)
     string up = ToUpper(name);
     fDetectors.erase(remove_if(fDetectors.begin(), fDetectors.end(), [&up](const CXSuiteDetector &d) { return ToUpper(d.name) == up; }),
                      fDetectors.end());
+    for (auto &r : fRuns)
+        for (auto it = r.livetime_override.begin(); it != r.livetime_override.end();)
+            it = ToUpper(it->first) == up ? r.livetime_override.erase(it) : next(it);
+}
+
+// ------------------------------------------------------------------ live time
+
+vector<int> CXAnalysisSuite::GetLivetimeFits(int run_id, const string &detector) const
+{
+    vector<int> ids;
+    const string up = ToUpper(detector);
+    for (auto &o : fObservations)
+    {
+        if (o.run_id != run_id || o.excluded || o.peak_type != "full-energy" || o.detectors.size() != 1 || ToUpper(o.detectors[0]) != up)
+            continue;
+        auto k = find_if(fKnownLines.begin(), fKnownLines.end(), [&o](const CXSuiteKnownLine &l) { return l.id == o.known_line_id; });
+        if (k == fKnownLines.end() || fabs(k->energy - fSettings.livetime_line) > 1.) continue;
+        ids.push_back(o.id);
+    }
+    sort(ids.begin(), ids.end());
+    return ids;
+}
+
+CXDetectorLivetime CXAnalysisSuite::GetLivetime(int run_id, const string &detector) const
+{
+    CXDetectorLivetime lt;
+    lt.detector  = detector;
+    const string up = ToUpper(detector);
+    auto run = find_if(fRuns.begin(), fRuns.end(), [run_id](const CXSuiteRun &r) { return r.id == run_id; });
+    auto det = find_if(fDetectors.begin(), fDetectors.end(), [&up](const CXSuiteDetector &d) { return ToUpper(d.name) == up; });
+    if (run == fRuns.end()) return lt;
+    if (det != fDetectors.end()) lt.ref_rate = det->livetime_ref_rate, lt.ref_rate_err = det->livetime_ref_rate_err;
+    lt.run_time = run->flux.run_time;
+
+    // ---- from the fit of the reference line: (area / run time) / reference rate
+    auto fits    = GetLivetimeFits(run_id, detector);
+    lt.n_fits    = fits.size();
+    const string line = Form("%.1f keV", fSettings.livetime_line);
+    if (fits.empty())
+        lt.missing = "no fit of the " + line + " background line in this run and detector";
+    else
+    {
+        auto o = find_if(fObservations.begin(), fObservations.end(), [&fits](const CXSuiteObservation &x) { return x.id == fits.back(); });
+        lt.observation_id = o->id;
+        lt.area           = o->peak.area;
+        lt.area_err       = o->peak.area_err;
+        if (fits.size() > 1) lt.warning = Form("%zu fits of the %s line: the latest (#%d) is used", fits.size(), line.c_str(), o->id);
+        if (!(lt.area > 0.))
+            lt.missing = "the fitted area is not positive";
+        else if (!(lt.run_time > 0.))
+            lt.missing = "no run time (set it in the run's Beam flux...)";
+        else
+        {
+            lt.rate     = lt.area / lt.run_time;
+            lt.rate_err = lt.area_err / lt.run_time;
+            if (!(lt.ref_rate > 0.))
+                lt.missing = "no reference rate for this detector (Edit detector...)";
+            else
+            {
+                lt.computed  = true;
+                lt.value     = lt.rate / lt.ref_rate;
+                lt.value_err = lt.value * hypot(lt.area_err / lt.area, lt.ref_rate_err / lt.ref_rate);
+                if (lt.value > 1.)
+                {
+                    if (!lt.warning.empty()) lt.warning += "; ";
+                    lt.warning += Form("above 1 by %.1f sigma: check the reference rate", (lt.value - 1.) / max(lt.value_err, 1e-12));
+                }
+            }
+        }
+    }
+    // ---- entered by hand
+    for (auto &[d, v] : run->livetime_override)
+        if (ToUpper(d) == up)
+        {
+            lt.overridden = true;
+            lt.used       = v.first;
+            lt.used_err   = v.second;
+            lt.source     = "manual";
+        }
+    if (!lt.overridden && lt.computed)
+    {
+        lt.used     = lt.value;
+        lt.used_err = lt.value_err;
+        lt.source   = "reference line";
+    }
+    return lt;
+}
+
+vector<CXDetectorLivetime> CXAnalysisSuite::GetLivetimes(int run_id) const
+{
+    vector<CXDetectorLivetime> all;
+    for (auto &d : fDetectors) all.push_back(GetLivetime(run_id, d.name));
+    return all;
 }
 
 void CXAnalysisSuite::RemoveTransition(int id)
