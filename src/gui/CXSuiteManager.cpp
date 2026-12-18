@@ -46,6 +46,7 @@
 #include "CXFluxOverlay.h"
 #include "CXRunFluxDialog.h"
 #include "CXEfficiencyDialog.h"
+#include "CXLivetimeDialog.h"
 #include "CXTargetDialog.h"
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
@@ -102,7 +103,8 @@ namespace
         kM_NucleusEdit,
         kM_NucleusDelete,
         kM_NucleusAddLevel,
-        kM_DetEfficiency
+        kM_DetEfficiency,
+        kM_RunLivetime
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -257,6 +259,7 @@ CXSuiteManager::~CXSuiteManager()
     if (fFluxCorrDialog) fFluxCorrDialog->Detach();
     for (auto &[id, d] : fRunFluxDialogs) d->Detach();
     if (fEfficiencyDialog) fEfficiencyDialog->Detach();
+    for (auto &[id, d] : fLivetimeDialogs) d->Detach();
     delete fSuite;
     delete fContextMenu;
 }
@@ -283,10 +286,16 @@ void CXSuiteManager::CloseFluxDialogs()
         fEfficiencyDialog->Detach();
         fEfficiencyDialog->DeleteWindow();
     }
+    for (auto &[id, d] : fLivetimeDialogs)
+    {
+        d->Detach();
+        d->DeleteWindow();
+    }
     fFluxCalDialog    = nullptr;
     fFluxCorrDialog   = nullptr;
     fEfficiencyDialog = nullptr;
     fRunFluxDialogs.clear();
+    fLivetimeDialogs.clear();
 }
 
 void CXSuiteManager::UpdateRunFluxDialogs()
@@ -568,6 +577,7 @@ void CXSuiteManager::EditSettings()
     TString beamfwhm  = Form("%g", 100. * s.beam_fwhm_rel);
     TString fluxtol   = Form("%g", 100. * s.flux_fwhm_tolerance);
     TString excite    = Form("%g", 100. * s.excitation_threshold);
+    TString ltline    = Form("%g", s.livetime_line);
     TString recoil    = s.apply_recoil ? "yes" : "no";
     TString notes     = fSuite->fNotes;
 
@@ -581,6 +591,7 @@ void CXSuiteManager::EditSettings()
     diag->Add("Beam FWHM when a run has neither a FWHM nor a beam shape (% of the beam energy)", beamfwhm);
     diag->Add("A level is excited when the beam shape at its energy reaches (% of its maximum)", excite);
     diag->Add("Warn when the beam-shape FWHM differs from the run's by more than (%)", fluxtol);
+    diag->Add("Live time: background line whose rate gives the live fraction (keV)", ltline);
     diag->AddCombo("Recoil + Doppler correction of the level energies", recoil, {"yes", "no"});
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
@@ -599,9 +610,9 @@ void CXSuiteManager::EditSettings()
         }
     }
     double u = s.beam_energy_unit, tol = s.match_tolerance, hw = s.marker_fit_halfwidth, bf = 100. * s.beam_fwhm_rel;
-    double ft = 100. * s.flux_fwhm_tolerance, ex = 100. * s.excitation_threshold;
+    double ft = 100. * s.flux_fwhm_tolerance, ex = 100. * s.excitation_threshold, lt = s.livetime_line;
     if (!ParseDouble(unit, u) || !ParseDouble(tolerance, tol) || !ParseDouble(halfwidth, hw) || hw <= 0. || !ParseDouble(beamfwhm, bf) || bf <= 0. ||
-        !ParseDouble(fluxtol, ft) || ft <= 0. || !ParseDouble(excite, ex) || ex <= 0. || ex >= 100.)
+        !ParseDouble(fluxtol, ft) || ft <= 0. || !ParseDouble(excite, ex) || ex <= 0. || ex >= 100. || !ParseDouble(ltline, lt) || lt <= 0.)
     {
         gbash_color->ErrorMessage("Invalid number in the settings, nothing changed");
         return;
@@ -616,6 +627,7 @@ void CXSuiteManager::EditSettings()
     s.beam_fwhm_rel         = bf / 100.;
     s.flux_fwhm_tolerance   = ft / 100.;
     s.excitation_threshold  = ex / 100.;
+    s.livetime_line         = lt;
     s.apply_recoil          = (recoil == "yes");
     UpdateLabels();
     Commit();
@@ -923,6 +935,17 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
         } else
             s << "Target: not set (Edit run...)\n";
         s << "\n" << CXFlux::Summary(r->flux, fSuite->fFluxCalibration.monitor, fSuite->fFluxCalibration.reference);
+        s << "\nLive fraction of the detectors (Live time...):\n";
+        for (auto &lt : fSuite->GetLivetimes(r->id))
+        {
+            s << Form("  %-4s ", lt.detector.c_str());
+            if (lt.Known())
+                s << Form("%.4f +- %.4f  (%s)", lt.used, lt.used_err, lt.source == "manual" ? "entered" : "from the fit");
+            else
+                s << "unknown: " << lt.missing;
+            if (!lt.warning.empty()) s << "  -- " << lt.warning;
+            s << "\n";
+        }
         break;
     }
     case kNucleiFolder:
@@ -1001,6 +1024,11 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
           << "phi   = " << d->phi << " deg (azimuth from +x)\n";
         if (d->distance > 0.) s << "distance = " << d->distance << " cm\n";
         if (!d->notes.empty()) s << "Notes: " << d->notes << "\n";
+        if (d->livetime_ref_rate > 0.)
+            s << Form("Live time reference: %.2f keV rate in the background runs %.5g +- %.2g counts/s\n", fSuite->fSettings.livetime_line,
+                      d->livetime_ref_rate, d->livetime_ref_rate_err);
+        else
+            s << Form("Live time reference: not set (Edit detector...: %.2f keV rate in the background runs)\n", fSuite->fSettings.livetime_line);
         s << "\n" << CXEfficiency::Summary(d->efficiency) << "\nRight-click -> Efficiency... to import the source data, fit or plot it.\n";
         break;
     }
@@ -1250,6 +1278,7 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
                 m->DisableEntry(kM_RunFluxOverlay);
             }
         }
+        m->AddEntry("Live time...", kM_RunLivetime);
         m->AddEntry("Detector sums...", kM_RunDetSums);
         m->AddSeparator();
         m->AddEntry("Delete run and its fits", kM_RunDelete);
@@ -1338,6 +1367,7 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_RunFlux: EditRunFlux(target.id); return;
     case kM_RunFluxPlot: PlotRunFlux(target.id); return;
     case kM_RunDetSums: CreateDetectorSums(target.id); return;
+    case kM_RunLivetime: EditLivetime(target.id); return;
     case kM_RunFluxOverlay:
         if (fMainWindow) ToggleFluxOverlay(fMainWindow->GetSelectedPad(), nullptr, target.id);
         return;
@@ -1378,6 +1408,12 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
             if (o.run_id == r->id) n++;
         if (Confirm("Delete run", Form("Delete the run %s and its %d fit(s)?", r->name.c_str(), n)))
         {
+            if (auto it = fLivetimeDialogs.find(target.id); it != fLivetimeDialogs.end())
+            {
+                it->second->Detach();
+                it->second->DeleteWindow();
+                fLivetimeDialogs.erase(it);
+            }
             fSuite->RemoveRun(target.id);
             Commit();
         }
@@ -1902,6 +1938,8 @@ Bool_t CXSuiteManager::EditDetector(const string &name_in, Bool_t is_new)
     TString theta    = Form("%g", det.theta);
     TString phi      = Form("%g", det.phi);
     TString distance = Form("%g", det.distance);
+    TString ref_rate = Form("%g", det.livetime_ref_rate);
+    TString ref_err  = Form("%g", det.livetime_ref_rate_err);
     TString notes    = det.notes;
 
     auto *diag = new CXDialogBox(DialogParent(), is_new ? Form("New detector %s", name_in.c_str()) : "Detector");
@@ -1909,12 +1947,19 @@ Bool_t CXSuiteManager::EditDetector(const string &name_in, Bool_t is_new)
     diag->Add("Theta: polar angle to the beam axis +z (deg)", theta);
     diag->Add("Phi: azimuth from +x (deg)", phi);
     diag->Add("Distance to the target (cm, 0 = unknown)", distance);
+    diag->Add(Form("Live time: %.2f keV rate in the background runs (counts/s, 0 = not set)", fSuite->fSettings.livetime_line), ref_rate);
+    diag->Add("Live time: error of that rate (counts/s)", ref_err);
     diag->Add("Notes", notes);
     Bool_t ok = kFALSE;
     diag->Popup(&ok);
     if (!ok) return kFALSE;
 
-    double th = 0., ph = 0., dist = 0.;
+    double th = 0., ph = 0., dist = 0., rate = 0., rate_err = 0.;
+    if (!ParseDouble(ref_rate, rate) || !ParseDouble(ref_err, rate_err) || rate < 0. || rate_err < 0.)
+    {
+        gbash_color->ErrorMessage("Invalid reference rate: it must be >= 0 (0: not set)");
+        return kFALSE;
+    }
     name = name.Strip(TString::kBoth);
     name.ToUpper();
     if (name.IsNull() || name.Contains("+") || !ParseDouble(theta, th) || !ParseDouble(phi, ph) || !ParseDouble(distance, dist))
@@ -1941,11 +1986,21 @@ Bool_t CXSuiteManager::EditDetector(const string &name_in, Bool_t is_new)
         for (auto &o : fSuite->fObservations)
             for (auto &d : o.detectors)
                 if (TString(d.c_str()).EqualTo(old, TString::kIgnoreCase)) d = name.Data();
+        // ... and the live times entered for it
+        for (auto &r : fSuite->fRuns)
+        {
+            map<string, pair<double, double>> moved;
+            for (auto &[k, v] : r.livetime_override) moved[TString(k.c_str()).EqualTo(old, TString::kIgnoreCase) ? name.Data() : k] = v;
+            r.livetime_override = moved;
+        }
         fSuite->RemoveDetector(old.Data());
     }
-    auto &d    = fSuite->AddDetector(name.Data(), th, ph);
-    d.distance = dist;
-    d.notes    = notes.Data();
+    auto &d                 = fSuite->AddDetector(name.Data(), th, ph);
+    d.distance              = dist;
+    d.notes                 = notes.Data();
+    d.efficiency            = det.efficiency; // kept when the detector is renamed
+    d.livetime_ref_rate     = rate;
+    d.livetime_ref_rate_err = rate_err;
     return kTRUE;
 }
 
@@ -3411,6 +3466,34 @@ void CXSuiteManager::EditFluxCorrections()
                                                       UpdateRunFluxDialogs();
                                                       Commit();
                                                   });
+}
+
+void CXSuiteManager::EditLivetime(int run_id)
+{
+    auto *r = fSuite ? fSuite->GetRun(run_id) : nullptr;
+    if (r == nullptr) return;
+    if (auto it = fLivetimeDialogs.find(run_id); it != fLivetimeDialogs.end())
+    {
+        it->second->RaiseWindow();
+        return;
+    }
+    if (fSuite->fDetectors.empty())
+    {
+        gbash_color->WarningMessage("The suite has no detectors: add them first (Add detector...)");
+        return;
+    }
+    // the run time is read from run_info when the run has none yet (as for the flux)
+    if (fSuite->FillRunTime(run_id)) Commit();
+    fLivetimeDialogs[run_id] = new CXLivetimeDialog(
+        DialogParent(), r->name, fSuite->fSettings.livetime_line, r->livetime_override,
+        [this, run_id]() { return fSuite ? fSuite->GetLivetimes(run_id) : vector<CXDetectorLivetime>(); },
+        [this, run_id](Bool_t ok, const CXLivetimeDialog::Overrides &overrides) {
+            fLivetimeDialogs.erase(run_id);
+            auto *run = fSuite ? fSuite->GetRun(run_id) : nullptr;
+            if (!ok || run == nullptr || run->livetime_override == overrides) return;
+            run->livetime_override = overrides;
+            Commit();
+        });
 }
 
 void CXSuiteManager::EditRunFlux(int run_id)

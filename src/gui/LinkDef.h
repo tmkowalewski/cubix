@@ -43,6 +43,7 @@
 #pragma link C++ class CXTargetDialog+;
 #pragma link C++ class CXRunFluxDialog+;
 #pragma link C++ class CXEfficiencyDialog+;
+#pragma link C++ class CXLivetimeDialog+;
 #pragma link C++ class CXFluxCorrectionsDialog+;
 #pragma link C++ class CXFluxOverlay+;
 #endif

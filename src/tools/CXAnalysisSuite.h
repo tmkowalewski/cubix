@@ -104,6 +104,7 @@ struct CXSuiteSettings
     bool apply_recoil       = true;  ///< recoil + Doppler correction of the level energies
     double flux_fwhm_tolerance = 0.05; ///< relative difference between the measured and the given beam FWHM that is flagged
     std::string det_sums; ///< detector sums last created in the run files ("C1+C5, C3+C7, B2"), see CXSuiteDetSums.h
+    double livetime_line = 1460.82; ///< keV, background line whose rate gives the detectors' live fraction (40K)
 };
 
 struct CXSuiteRun
@@ -116,6 +117,8 @@ struct CXSuiteRun
     std::string notes;
     CXRunFlux flux; ///< beam flux (monitor counts, run time, beam shape and the gammas per keV)
     int target_id = -1; ///< target in the beam during the run, -1: not set
+    /// live fraction entered by hand, by detector: value, error (replaces the one from the reference line)
+    std::map<std::string, std::pair<double, double>> livetime_override;
 };
 
 /// Energy distribution of a run's beam, for deciding which levels it excites: the shape the run's flux uses (the
@@ -142,6 +145,29 @@ struct CXSuiteDetector
     double distance = 0.;  ///< cm, 0 = unknown
     std::string notes;
     CXDetectorEfficiency efficiency; ///< full-energy add-back efficiency (empty: none)
+    /// rate (counts/s) of the live-time reference line (settings.livetime_line) in the background runs, 0: not set
+    double livetime_ref_rate = 0., livetime_ref_rate_err = 0.;
+};
+
+/// Live fraction of a detector in a run: rate of the reference line (40K, 1460 keV) in the run's fit of that
+/// detector divided by its rate in the background runs, or the value entered for the run
+struct CXDetectorLivetime
+{
+    std::string detector;
+    int observation_id = -1;           ///< fit of the reference line used (-1: none)
+    int n_fits = 0;                    ///< fits of the reference line for this run and detector (the latest is used)
+    double area = 0., area_err = 0.;
+    double run_time = 0.;              ///< s
+    double rate = 0., rate_err = 0.;   ///< counts/s
+    double ref_rate = 0., ref_rate_err = 0.;
+    bool computed = false;             ///< value from the fit
+    double value = 0., value_err = 0.; ///< from the fit
+    bool overridden = false;
+    double used = 0., used_err = 0.;   ///< override, else the value from the fit (0: unknown)
+    std::string source;                ///< "manual", "reference line" or "" (unknown)
+    std::string missing;               ///< why the value from the fit is not available
+    std::string warning;
+    bool Known() const { return !source.empty(); }
 };
 
 /// A nucleus of the suite: it has its own level scheme (levels, transitions)
@@ -292,6 +318,12 @@ class CXAnalysisSuite
     CXSuiteLevel *GetLevel(int id);
     CXSuiteTransition *GetTransition(int id);
     CXSuiteObservation *GetObservation(int id);
+    /// Live fraction of a detector in a run (see CXDetectorLivetime)
+    CXDetectorLivetime GetLivetime(int run_id, const std::string &detector) const;
+    /// ... of every single detector of the suite
+    std::vector<CXDetectorLivetime> GetLivetimes(int run_id) const;
+    /// Fits of the live-time reference line (settings.livetime_line) for a run and a single detector, latest last
+    std::vector<int> GetLivetimeFits(int run_id, const std::string &detector) const;
     CXSuiteKnownLine *GetKnownLine(int id);
     CXSuiteNucleus *GetNucleus(const std::string &name); ///< case insensitive
     /// "70ge" -> "70Ge"; empty if not an isotope name
