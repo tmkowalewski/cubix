@@ -160,6 +160,8 @@ class CXHist1DPlayer : public TGVerticalFrame
     void DoBgdFit();
     void ClearFits();
     void ClearFitsOfCanvas(TCanvas* canvas);
+    //! Removes the fits drawn on a pad (no redraw)
+    void ClearFitsOfPad(TVirtualPad* pad);
     void RemoveFit(CXFit* fit);
     void RemoveBgdFit(CXBgdFit* fit);
 

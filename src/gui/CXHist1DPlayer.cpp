@@ -889,7 +889,17 @@ void CXHist1DPlayer::ClearFits()
         cout << "No selected pad, ignored" << endl;
         return;
     }
+    ClearFitsOfPad(pad);
+    DoNewFit       = false;
+    fCurrentFit    = nullptr;
+    DoNewBgdFit    = false;
+    fCurrentBgdFit = nullptr;
+    fMainWindow->RefreshPads();
+}
 
+void CXHist1DPlayer::ClearFitsOfPad(TVirtualPad* pad)
+{
+    if (pad == nullptr) return;
     for (int i = 0; i < fListOfFitObjects->GetEntries(); i++)
     {
         CXFit* fit = (CXFit*)fListOfFitObjects->At(i);
@@ -911,12 +921,8 @@ void CXHist1DPlayer::ClearFits()
         }
     }
 
-    DoNewFit       = false;
-    fCurrentFit    = nullptr;
-    DoNewBgdFit    = false;
-    fCurrentBgdFit = nullptr;
-
-    fMainWindow->RefreshPads();
+    if (fCurrentFit && fCurrentFit->GetPad() == pad) DoNewFit = false, fCurrentFit = nullptr;
+    if (fCurrentBgdFit && fCurrentBgdFit->GetPad() == pad) DoNewBgdFit = false, fCurrentBgdFit = nullptr;
 }
 
 void CXHist1DPlayer::ClearFitsOfCanvas(TCanvas* canvas)

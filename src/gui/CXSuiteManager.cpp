@@ -1349,7 +1349,14 @@ void CXSuiteManager::ItemDoubleClicked(TGListTreeItem *item, Int_t /*btn*/)
         else if (gSystem->AccessPathName(file.c_str()))
             gbash_color->ErrorMessage(Form("Run %s: file not found: %s", r->name.c_str(), file.c_str()));
         else
+        {
             fMainWindow->OpenFile(file.c_str());
+            // the histograms open in the tabs are replaced by this run's ones
+            Int_t kept = 0, n = fMainWindow->ReplaceHistogramsFromFile(file.c_str(), &kept);
+            if (n || kept)
+                gbash_color->InfoMessage(Form("Run %s: %d histogram(s) in the tabs replaced by this run's%s", r->name.c_str(), n,
+                                              kept ? Form(", %d kept (not in its file)", kept) : ""));
+        }
     }
 }
 
