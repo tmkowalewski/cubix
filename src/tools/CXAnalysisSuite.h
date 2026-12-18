@@ -243,6 +243,7 @@ class CXAnalysisSuite
     std::vector<CXSuiteObservation> fObservations;
     std::vector<CXSuiteKnownLine> fKnownLines;
     CXFluxCalibration fFluxCalibration; ///< gammas per beam-monitor count as a function of the beam energy
+    CXEfficiencyData fEfficiencyData;   ///< source data and simulation of the detector efficiencies (empty: none)
     std::vector<CXSuiteTarget> fTargets;
 
     int fLoadedFormat = 0;   ///< format version of the file that was opened

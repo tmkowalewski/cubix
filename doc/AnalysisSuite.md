@@ -127,21 +127,45 @@ A detector that is still used by a fit cannot be deleted.
 
 ### Detector efficiency
 
-Each detector can hold its **full-energy add-back efficiency** ε(E): a fit function (TF1) imported from a ROOT file. Right-click a detector and choose **Efficiency…**. The window isn't modal, so its plot stays usable while it is open.
+Each detector can hold its **full-energy add-back efficiency** ε(E), a RadWare function fitted to its absolute efficiencies. The absolute efficiencies come from the CSV files of the efficiency toolkit (`70Ge/efficiency_calibration/EfficiencyToolkit`), and cubix computes them exactly as the toolkit does. Right-click a detector and choose **Efficiency…**. The window isn't modal, so its plots stay usable while it is open.
 
-- **File** and **Browse…** choose the ROOT file; **List** lists its TF1 objects, sub-folders included. The window starts with the file the detector's efficiency came from, else the file of another detector's efficiency. It preselects this detector's function, `<detector>/…absolute…` first, e.g. `B2/absolute_radware_fit`.
-- **Import** copies the chosen function as this detector's efficiency: its formula, parameters and errors, and its range. cubix checks that the copy gives the same values as the original. It also reads two objects stored next to the function when the file has them:
-  - `<function>_result`, the `TFitResult` of the fit: its **covariance matrix** gives the errors. Without it, the errors come from the parameter errors alone, without correlations, and the window says so.
-  - `<function>_range`, a `TNamed` whose title holds `data_min_keV=…; data_max_keV=…`: the energy range of the data the function was fitted to. Values outside it are flagged as **extrapolated**.
-- **Import for all detectors** imports the same function for every detector of the suite, taking the part of the path named after this detector and replacing it with each detector's name: `B2/absolute_radware_fit` → `C5/absolute_radware_fit`. The window lists which detectors got one and why the others didn't (for example `0D` when the file has no `0D/` folder).
-- **Remove** deletes this detector's efficiency.
-- The text box shows the formula, the parameters, the ranges, where the errors come from and ε at a few energies. **Evaluate** gives ε ± σ at the energy you type, with the warning when it is extrapolated.
-- **Plot** draws ε(E) with its 1σ band from 200 keV to 10 MeV, whatever the function's range or the data's, with the fitted data range marked. The y scale follows the curve, so a wide extrapolated band runs off the top.
-- **OK** keeps the changes of the window, for every detector it changed; **Cancel** forgets them.
+**Source data and simulation.** One set of files serves every detector:
 
-The error at an energy E is σ_ε² = gᵀ C g, where g is the gradient of the function in its parameters at E and C the covariance matrix of the fit. For the 70Ge clover array this reproduces the uncertainty bands stored by the efficiency toolkit (`<function>_uncertainty`) to about 1 %.
+| File | Columns |
+|---|---|
+| Raw counts | `Gamma Energy (keV)`, `Energy Unc. (keV)`, `BR`, `BR Unc.`, `Intensity (%)`, `σ(I) (%)`, `Source`, then a column per detector with its `<detector> Unc.` (blank: no measurement) |
+| Simulation | `energy`, `detector`, `area_type` (`addback`, `sum`; `single` for CeBr), `area`, `error`, `efficiency`, `efficiency_error` |
+| Source exposures | `source`, `activity_bq`, `activity_uncertainty_bq`, `elapsed_time_s`, `live_fraction`, `live_fraction_uncertainty`, `status` (`measured`, `example`, or `normalize`) |
+| Capsules (optional) | `source`, `material`, `density_g_cm3`, `radius_cm`, `thickness_cm`, `axis_theta_deg`, `axis_phi_deg` |
+| Attenuation coefficients (optional, with the capsules) | `material`, `energy_keV`, `mass_attenuation_cm2_g` |
 
-A detector with an efficiency shows `(efficiency)` in the tree, and its details show the efficiency's summary. The efficiency is stored in the suite (`suite.json`), so the ROOT file isn't needed afterwards. It isn't used anywhere else yet: efficiency-corrected yields will use it.
+**Import** reads them into the suite, with the toolkit's checks; an error names the file and line. The suite keeps the data, so the files aren't needed afterwards. Importing again replaces the data; the fits stay until you refit.
+
+**Absolute efficiencies** of a detector, as in the toolkit:
+
+1. Each line's counts are divided by its emission probability: y = N / p, with σ_y = y √((σ_N/N)² + (σ_p/p)²).
+2. With capsules, y is divided by the capsule transmission T = exp(−μ ρ L). μ is interpolated log-log in the coefficient table. L is the path of the central ray from the source point out of the capsule cylinder, toward the detector's θ, φ. Those angles come from the suite's detectors, not from a positions file.
+3. Sources with `measured` (or `example`) status are divided by their decays A t f_live, with the activity and live-fraction errors added in quadrature.
+4. A `normalize` source (152Eu) is scaled to the measured sources. The scale is the inverse-variance weighted mean of log(ε_measured / y) over its points that fall inside a measured source's energy range, with the measured curve interpolated log-log.
+
+**Simulation.** The add-back simulation (the single one for a CeBr) is scaled to the absolute points by weighted least squares: s = Σ w ε y_sim / Σ w y_sim², with w = 1/σ_ε². Only points **at or above the energy you set** are used: 1000 keV by default, so the high-energy shape follows the data where the simulation matters. 0 uses every point, as the toolkit does. Changing the energy recomputes the scale.
+
+**RadWare fit.** ε(E) = exp{[(A + B x + C x²)^−G + (D + E y + F y²)^−G]^(−1/G)} / scale, with x = ln(E/100 keV) and y = ln(E/1000 keV). C = 0 and G (default 20) are fixed. The scale is fixed too: 10000 / largest efficiency, or a value you give.
+
+- **Least squares** fits as the toolkit does. B starts from 0.5, 1, 2.5 and 5, each both free and staged (B fixed first, then freed), unless you fix B. The fit kept is the lowest-χ² one with a usable covariance and both branches positive up to max(highest point, 8 MeV). If none passes, the lowest χ² of all is kept with a warning.
+- **Bayesian (least squares + MCMC)**, the default, then samples the posterior from the least-squares result with the suite's MCMC sampler: flat priors, χ² likelihood on the point errors, seed fixed. When fewer than 15 % of the steps are accepted, the chain is run again (up to twice) with the covariance of the previous chain as the proposal. An acceptance outside 0.1–0.7 adds a warning. ε uses the posterior means.
+- **Fit** fits this detector; **Fit all detectors** fits every suite detector that has a raw-counts column, and lists each χ²/ndf, acceptance and warning. **Show MCMC plots** shows the traces and posteriors of this detector's last Bayesian fit. **Remove fit** deletes this detector's fit.
+- The 1σ band (credible band of the MCMC, or the covariance band of least squares) is stored from 200 keV to 10 MeV. **Evaluate** gives ε ± σ at the energy you type, σ being half the band's width there. Values outside the fitted data's energy range are flagged as **extrapolated**.
+
+The text box shows the data, this detector's absolute points by source (with the normalization factor, the capsule path and the transmissions), the simulation scale and the fit. **Plot** draws, from 200 keV to 10 MeV, the absolute points by source, the scaled add-back (solid) and sum (dashed) simulations, and the fit with its band and the fitted range marked.
+
+**OK** keeps the data, the settings and the fits changed in the window; **Cancel** forgets them.
+
+Fits imported as a TF1 with an earlier cubix (e.g. from the toolkit's `all_options.root`) are kept as least-squares fits, with their covariance and a note saying where they came from.
+
+A detector with an efficiency shows `(efficiency)` in the tree, and its details show the fit's summary. The efficiency isn't used anywhere else yet: efficiency-corrected yields will use it.
+
+With few points, or points over a short energy range, nothing constrains the RadWare high-energy branch. B1 of the 70Ge array, for example, has only 56Co points from 788 to 3612 keV. The extrapolated efficiency then depends on the fit and its band is unreliable: compare it with the scaled simulation.
 
 ### Detector sums
 
@@ -723,7 +747,8 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - `format_version` is 2. `nuclei` lists the nuclei with their `name`, `notes` and mass, stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading). Each level has a `nucleus`.
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the background lines with their `shown` flag. Each fit has a `peak_type` and a `known_line` id (−1 for none).
-- A detector with an efficiency has an `efficiency` object: `formula`, `par_names`, `params`, `param_errors`, `covariance` (n×n, row major; empty without a `TFitResult`), `range_keV`, `data_range_keV` (0, 0: unknown), `source_file`, `source_object`, `covariance_source`, `imported_at` and `notes`.
+- A detector with an efficiency has an `efficiency` object: the RadWare `formula`, `par_names`, `params`, `param_errors`, `covariance` (n×n, row major), `range_keV`, `data_range_keV`, `method` (`least_squares` or `bayesian`), `chi2`, `ndf`, `points`, `acceptance`, `cl`, `checks_passed`, the band (`band_keV`, `band_lo`, `band_hi`), `fitted_at` and `notes`.
+- `efficiency_calibration` holds the imported source data: the raw-counts `detectors` and `lines` (energy, intensity, source, counts per detector), the `simulation` curves by detector and area type, the `sources` exposures, the `capsules` and the `attenuation` coefficients, the `files` they came from, and the window's `settings` (simulation threshold, RadWare G, B, scale, method, MCMC steps, burn-in, band level).
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
 - `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
@@ -777,7 +802,7 @@ The converted suite is saved as format 2 at once.
 | Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
 | Beam flux corrections: *Beam flux* tree folder, MOLLY efficiency, absorbers target → MOLLY (with CSV import), live fraction, run time from run_info filled in automatically, flux in γ/s | ✅ |
 | Detector sums: add-back spectra of any detectors summed into `det_sums/` of a run's files (one run or all) | ✅ |
-| Detector efficiency: full-energy add-back ε(E) per detector, imported from a TF1 with its fit covariance (one detector or all), plot and values | ✅ |
+| Detector efficiency: full-energy add-back ε(E) per detector from the efficiency toolkit's CSV files (absolute efficiencies as the toolkit, capsule attenuation, simulation scaled above a threshold), RadWare fit by least squares or Bayesian MCMC (one detector or all), plot and values | ✅ |
 | Efficiency fitted from spectra fitted in cubix | Planned |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 

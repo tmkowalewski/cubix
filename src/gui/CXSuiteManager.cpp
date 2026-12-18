@@ -1001,7 +1001,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
           << "phi   = " << d->phi << " deg (azimuth from +x)\n";
         if (d->distance > 0.) s << "distance = " << d->distance << " cm\n";
         if (!d->notes.empty()) s << "Notes: " << d->notes << "\n";
-        s << "\n" << CXEfficiency::Summary(d->efficiency) << "\nRight-click -> Efficiency... to import or plot it.\n";
+        s << "\n" << CXEfficiency::Summary(d->efficiency) << "\nRight-click -> Efficiency... to import the source data, fit or plot it.\n";
         break;
     }
     case kLevelItem:
@@ -3460,21 +3460,24 @@ void CXSuiteManager::EditEfficiency(const string &detector)
         return;
     }
     map<string, CXDetectorEfficiency> all;
-    for (auto &d : fSuite->fDetectors) all[d.name] = d.efficiency;
+    map<string, pair<double, double>> angles;
+    for (auto &d : fSuite->fDetectors)
+    {
+        all[d.name]    = d.efficiency;
+        angles[d.name] = {d.theta, d.phi};
+    }
     fEfficiencyDialog = new CXEfficiencyDialog(
-        DialogParent(), fSuite->GetDetector(detector)->name, all,
-        [this](Bool_t ok, const map<string, CXDetectorEfficiency> &changed) {
+        DialogParent(), fSuite->GetDetector(detector)->name, angles, fSuite->fEfficiencyData, all,
+        [this](Bool_t ok, const CXEfficiencyData &data, const map<string, CXDetectorEfficiency> &changed) {
             fEfficiencyDialog = nullptr;
-            if (!ok || fSuite == nullptr || changed.empty()) return;
-            int n = 0;
+            if (!ok || fSuite == nullptr) return;
+            fSuite->fEfficiencyData = data;
             for (auto &[name, eff] : changed)
                 if (auto *d = fSuite->GetDetector(name))
-                {
                     d->efficiency = eff;
-                    n++;
-                } else
+                else
                     gbash_color->WarningMessage(Form("Detector %s was deleted while its efficiency was edited: not saved", name.c_str()));
-            if (n) Commit();
+            Commit();
         });
 }
 
