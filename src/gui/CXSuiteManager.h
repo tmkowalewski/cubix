@@ -24,6 +24,7 @@ class CXMainWindow;
 class CXFluxCalibrationDialog;
 class CXFluxCorrectionsDialog;
 class CXRunFluxDialog;
+class CXEfficiencyDialog;
 class CXFit;
 class TGLabel;
 class TGListTree;
@@ -127,6 +128,7 @@ class CXSuiteManager : public TGVerticalFrame
     CXFluxCalibrationDialog *fFluxCalDialog = nullptr;  //!
     CXFluxCorrectionsDialog *fFluxCorrDialog = nullptr; //!
     std::map<int, CXRunFluxDialog *> fRunFluxDialogs;   //! by run id
+    CXEfficiencyDialog *fEfficiencyDialog = nullptr;   //! efficiency window (one at a time: it can change every detector)
     TreeRef fSelected;         //! last selected item
     TH2 *fCoverageHist = nullptr;
 
@@ -218,6 +220,8 @@ class CXSuiteManager : public TGVerticalFrame
     //! Efficiency of the reference detector and absorbers between the target and it
     void EditFluxCorrections();
     void EditRunFlux(int run_id);
+    //! Efficiency window of a detector (non-modal; its import can set the other detectors too)
+    void EditEfficiency(const std::string &detector);
     //! Closes the flux dialogs without applying them (suite closed or replaced)
     void CloseFluxDialogs();
     //! The suite's flux calibration changed: to the open run-flux dialogs

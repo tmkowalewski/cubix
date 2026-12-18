@@ -45,6 +45,7 @@
 #include "CXFluxCorrectionsDialog.h"
 #include "CXFluxOverlay.h"
 #include "CXRunFluxDialog.h"
+#include "CXEfficiencyDialog.h"
 #include "CXTargetDialog.h"
 #include "CXHist1DPlayer.h"
 #include "CXMainWindow.h"
@@ -100,7 +101,8 @@ namespace
         kM_NucleusAdd,
         kM_NucleusEdit,
         kM_NucleusDelete,
-        kM_NucleusAddLevel
+        kM_NucleusAddLevel,
+        kM_DetEfficiency
     };
 
     const char *kNewLevelChoice = "<new level from this peak>";
@@ -254,6 +256,7 @@ CXSuiteManager::~CXSuiteManager()
     if (fFluxCalDialog) fFluxCalDialog->Detach();
     if (fFluxCorrDialog) fFluxCorrDialog->Detach();
     for (auto &[id, d] : fRunFluxDialogs) d->Detach();
+    if (fEfficiencyDialog) fEfficiencyDialog->Detach();
     delete fSuite;
     delete fContextMenu;
 }
@@ -275,8 +278,14 @@ void CXSuiteManager::CloseFluxDialogs()
         d->Detach();
         d->DeleteWindow();
     }
-    fFluxCalDialog  = nullptr;
-    fFluxCorrDialog = nullptr;
+    if (fEfficiencyDialog)
+    {
+        fEfficiencyDialog->Detach();
+        fEfficiencyDialog->DeleteWindow();
+    }
+    fFluxCalDialog    = nullptr;
+    fFluxCorrDialog   = nullptr;
+    fEfficiencyDialog = nullptr;
     fRunFluxDialogs.clear();
 }
 
@@ -757,7 +766,7 @@ void CXSuiteManager::RefreshTree()
         // detectors
         folder = AddTreeItem(root, Form("Detectors (%zu)", fSuite->fDetectors.size()), make(kDetectorsFolder), open);
         for (auto &d : fSuite->fDetectors)
-            AddTreeItem(folder, Form("%s   theta %.1f  phi %.1f", d.name.c_str(), d.theta, d.phi),
+            AddTreeItem(folder, Form("%s   theta %.1f  phi %.1f%s", d.name.c_str(), d.theta, d.phi, d.efficiency.Empty() ? "" : "   (efficiency)"),
                         make(kDetectorItem, -1, d.name), open, "bld_radiobutton.xpm");
 
         // nuclei, each with its level scheme
@@ -992,6 +1001,7 @@ void CXSuiteManager::ShowDetails(const TreeRef &ref)
           << "phi   = " << d->phi << " deg (azimuth from +x)\n";
         if (d->distance > 0.) s << "distance = " << d->distance << " cm\n";
         if (!d->notes.empty()) s << "Notes: " << d->notes << "\n";
+        s << "\n" << CXEfficiency::Summary(d->efficiency) << "\nRight-click -> Efficiency... to import the source data, fit or plot it.\n";
         break;
     }
     case kLevelItem:
@@ -1246,6 +1256,8 @@ void CXSuiteManager::ItemClicked(TGListTreeItem *item, Int_t btn, Int_t x, Int_t
         break;
     case kDetectorItem:
         m->AddEntry("Edit detector...", kM_DetEdit);
+        m->AddEntry("Efficiency...", kM_DetEfficiency);
+        m->AddSeparator();
         m->AddEntry("Delete detector", kM_DetDelete);
         break;
     case kLevelItem:
@@ -1374,6 +1386,7 @@ void CXSuiteManager::HandleContextMenu(Int_t id)
     case kM_DetEdit:
         if (EditDetector(target.name, kFALSE)) Commit();
         return;
+    case kM_DetEfficiency: EditEfficiency(target.name); return;
     case kM_DetDelete:
     {
         for (auto &o : fSuite->fObservations)
@@ -3433,6 +3446,37 @@ void CXSuiteManager::EditRunFlux(int run_id)
                 return;
             }
             run->flux = flux;
+            Commit();
+        });
+}
+
+void CXSuiteManager::EditEfficiency(const string &detector)
+{
+    if (fSuite == nullptr || fSuite->GetDetector(detector) == nullptr) return;
+    if (fEfficiencyDialog)
+    {
+        fEfficiencyDialog->RaiseWindow();
+        gbash_color->InfoMessage("The efficiency window is already open: close it first to edit another detector");
+        return;
+    }
+    map<string, CXDetectorEfficiency> all;
+    map<string, pair<double, double>> angles;
+    for (auto &d : fSuite->fDetectors)
+    {
+        all[d.name]    = d.efficiency;
+        angles[d.name] = {d.theta, d.phi};
+    }
+    fEfficiencyDialog = new CXEfficiencyDialog(
+        DialogParent(), fSuite->GetDetector(detector)->name, angles, fSuite->fEfficiencyData, all,
+        [this](Bool_t ok, const CXEfficiencyData &data, const map<string, CXDetectorEfficiency> &changed) {
+            fEfficiencyDialog = nullptr;
+            if (!ok || fSuite == nullptr) return;
+            fSuite->fEfficiencyData = data;
+            for (auto &[name, eff] : changed)
+                if (auto *d = fSuite->GetDetector(name))
+                    d->efficiency = eff;
+                else
+                    gbash_color->WarningMessage(Form("Detector %s was deleted while its efficiency was edited: not saved", name.c_str()));
             Commit();
         });
 }

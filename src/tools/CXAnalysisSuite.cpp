@@ -51,6 +51,209 @@ namespace
 
     // ------------------------------------------------------------------ JSON conversions
 
+    json ToJSON(const CXEffCurve &c)
+    {
+        json a = json::array();
+        for (auto &p : c) a.push_back({p.e, p.de, p.v, p.dv});
+        return a;
+    }
+
+    CXEffCurve CurveFromJSON(const json &j)
+    {
+        CXEffCurve c;
+        for (auto &p : j)
+            if (p.is_array() && p.size() == 4) c.push_back({p[0].get<double>(), p[1].get<double>(), p[2].get<double>(), p[3].get<double>()});
+        return c;
+    }
+
+    json ToJSON(const CXDetectorEfficiency &e)
+    {
+        return json{{"formula", e.formula},
+                    {"par_names", e.par_names},
+                    {"params", e.params},
+                    {"param_errors", e.param_errors},
+                    {"covariance", e.covariance},
+                    {"range_keV", {e.xmin, e.xmax}},
+                    {"data_range_keV", {e.data_lo, e.data_hi}},
+                    {"method", e.method},
+                    {"chi2", e.chi2},
+                    {"ndf", e.ndf},
+                    {"points", e.points},
+                    {"acceptance", e.acceptance},
+                    {"cl", e.cl},
+                    {"checks_passed", e.checks_passed},
+                    {"band_keV", e.band_e},
+                    {"band_lo", e.band_lo},
+                    {"band_hi", e.band_hi},
+                    {"fitted_at", e.fitted_at},
+                    {"notes", e.notes}};
+    }
+
+    CXDetectorEfficiency EfficiencyFromJSON(const json &j)
+    {
+        CXDetectorEfficiency e;
+        e.formula      = j.value("formula", string());
+        e.par_names    = j.value("par_names", vector<string>());
+        e.params       = j.value("params", vector<double>());
+        e.param_errors = j.value("param_errors", vector<double>());
+        e.covariance   = j.value("covariance", vector<double>());
+        auto r         = j.value("range_keV", vector<double>{0., 0.});
+        auto d         = j.value("data_range_keV", vector<double>{0., 0.});
+        if (r.size() == 2) e.xmin = r[0], e.xmax = r[1];
+        if (d.size() == 2) e.data_lo = d[0], e.data_hi = d[1];
+        e.method        = j.value("method", string());
+        e.chi2          = j.value("chi2", 0.);
+        e.ndf           = j.value("ndf", 0);
+        e.points        = j.value("points", 0);
+        e.acceptance    = j.value("acceptance", 0.);
+        e.cl            = j.value("cl", 0.6827);
+        e.checks_passed = j.value("checks_passed", true);
+        e.band_e        = j.value("band_keV", vector<double>());
+        e.band_lo       = j.value("band_lo", vector<double>());
+        e.band_hi       = j.value("band_hi", vector<double>());
+        if (e.band_lo.size() != e.band_e.size() || e.band_hi.size() != e.band_e.size()) e.band_e.clear(), e.band_lo.clear(), e.band_hi.clear();
+        e.fitted_at = j.value("fitted_at", string());
+        e.notes     = j.value("notes", string());
+        if (e.params.size() != 8) return CXDetectorEfficiency(); // only the RadWare function is handled
+        if (e.method.empty())
+        {
+            // a toolkit fit imported as a TF1 (earlier versions): the same RadWare function, its covariance kept
+            e.method    = "least_squares";
+            e.fitted_at = j.value("imported_at", string());
+            string from = j.value("source_file", string()) + ":" + j.value("source_object", string());
+            e.notes     = "imported from " + from + " (fit of the efficiency toolkit)\n" + e.notes;
+        }
+        return e;
+    }
+
+    json ToJSON(const CXEfficiencyData &d)
+    {
+        json lines = json::array();
+        for (auto &l : d.lines)
+        {
+            json counts = json::object();
+            for (auto &[det, c] : l.counts) counts[det] = {c.first, c.second};
+            lines.push_back(json{{"energy_keV", l.energy},
+                                 {"energy_err_keV", l.energy_err},
+                                 {"intensity_percent", l.intensity},
+                                 {"intensity_err_percent", l.intensity_err},
+                                 {"source", l.source},
+                                 {"counts", counts}});
+        }
+        json sim = json::object();
+        for (auto &[det, types] : d.simulation)
+            for (auto &[type, curve] : types) sim[det][type] = ToJSON(curve);
+        json sources = json::array();
+        for (auto &x : d.sources)
+            sources.push_back(json{{"source", x.name},
+                                   {"status", x.status},
+                                   {"activity_bq", x.activity},
+                                   {"activity_err_bq", x.activity_err},
+                                   {"elapsed_s", x.elapsed},
+                                   {"live_fraction", x.live},
+                                   {"live_fraction_err", x.live_err}});
+        json capsules = json::array();
+        for (auto &c : d.capsules)
+            capsules.push_back(json{{"source", c.source},
+                                    {"material", c.material},
+                                    {"density_g_cm3", c.density},
+                                    {"radius_cm", c.radius},
+                                    {"thickness_cm", c.thickness},
+                                    {"axis_theta_deg", c.axis_theta},
+                                    {"axis_phi_deg", c.axis_phi}});
+        json att = json::object();
+        for (auto &[m, curve] : d.attenuation) att[m] = ToJSON(curve);
+        return json{{"detectors", d.detectors},
+                    {"lines", lines},
+                    {"simulation", sim},
+                    {"sources", sources},
+                    {"capsules", capsules},
+                    {"attenuation", att},
+                    {"files",
+                     {{"raw_counts", d.raw_file},
+                      {"simulation", d.simulation_file},
+                      {"exposure", d.exposure_file},
+                      {"capsules", d.capsule_file},
+                      {"attenuation", d.attenuation_file}}},
+                    {"imported_at", d.imported_at},
+                    {"settings",
+                     {{"sim_min_energy_keV", d.sim_min_energy},
+                      {"radware_G", d.radware_g},
+                      {"fix_B", d.fix_b},
+                      {"radware_B", d.radware_b},
+                      {"radware_scale", d.radware_scale},
+                      {"method", d.method},
+                      {"steps", d.steps},
+                      {"burn_in", d.burn_in},
+                      {"cl", d.cl}}}};
+    }
+
+    CXEfficiencyData EfficiencyDataFromJSON(const json &j)
+    {
+        CXEfficiencyData d;
+        d.detectors = j.value("detectors", vector<string>());
+        for (auto &jl : j.value("lines", json::array()))
+        {
+            CXEfficiencyData::Line l;
+            l.energy        = jl.value("energy_keV", 0.);
+            l.energy_err    = jl.value("energy_err_keV", 0.);
+            l.intensity     = jl.value("intensity_percent", 0.);
+            l.intensity_err = jl.value("intensity_err_percent", 0.);
+            l.source        = jl.value("source", string());
+            const json counts = jl.value("counts", json::object());
+            for (auto &[det, c] : counts.items())
+                if (c.is_array() && c.size() == 2) l.counts[det] = {c[0].get<double>(), c[1].get<double>()};
+            d.lines.push_back(l);
+        }
+        const json sim = j.value("simulation", json::object());
+        for (auto &[det, types] : sim.items())
+            for (auto &[type, curve] : types.items()) d.simulation[det][type] = CurveFromJSON(curve);
+        for (auto &js : j.value("sources", json::array()))
+        {
+            CXEfficiencyData::Source x;
+            x.name         = js.value("source", string());
+            x.status       = js.value("status", string());
+            x.activity     = js.value("activity_bq", 0.);
+            x.activity_err = js.value("activity_err_bq", 0.);
+            x.elapsed      = js.value("elapsed_s", 0.);
+            x.live         = js.value("live_fraction", 0.);
+            x.live_err     = js.value("live_fraction_err", 0.);
+            d.sources.push_back(x);
+        }
+        for (auto &jc : j.value("capsules", json::array()))
+        {
+            CXEfficiencyData::Capsule c;
+            c.source     = jc.value("source", string());
+            c.material   = jc.value("material", string());
+            c.density    = jc.value("density_g_cm3", 0.);
+            c.radius     = jc.value("radius_cm", 0.);
+            c.thickness  = jc.value("thickness_cm", 0.);
+            c.axis_theta = jc.value("axis_theta_deg", 0.);
+            c.axis_phi   = jc.value("axis_phi_deg", 0.);
+            d.capsules.push_back(c);
+        }
+        const json att = j.value("attenuation", json::object());
+        for (auto &[m, curve] : att.items()) d.attenuation[m] = CurveFromJSON(curve);
+        auto f             = j.value("files", json::object());
+        d.raw_file         = f.value("raw_counts", string());
+        d.simulation_file  = f.value("simulation", string());
+        d.exposure_file    = f.value("exposure", string());
+        d.capsule_file     = f.value("capsules", string());
+        d.attenuation_file = f.value("attenuation", string());
+        d.imported_at      = j.value("imported_at", string());
+        auto st            = j.value("settings", json::object());
+        d.sim_min_energy   = st.value("sim_min_energy_keV", d.sim_min_energy);
+        d.radware_g        = st.value("radware_G", d.radware_g);
+        d.fix_b            = st.value("fix_B", d.fix_b);
+        d.radware_b        = st.value("radware_B", d.radware_b);
+        d.radware_scale    = st.value("radware_scale", d.radware_scale);
+        d.method           = st.value("method", d.method);
+        d.steps            = st.value("steps", d.steps);
+        d.burn_in          = st.value("burn_in", d.burn_in);
+        d.cl               = st.value("cl", d.cl);
+        return d;
+    }
+
     json ToJSON(const CXSuiteTarget &t)
     {
         json elements = json::array();
@@ -772,6 +975,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
         }
         for (auto &jt : j.value("targets", json::array())) s->fTargets.push_back(TargetFromJSON(jt));
         if (j.contains("flux_calibration")) s->fFluxCalibration = FluxCalibrationFromJSON(j["flux_calibration"]);
+        if (j.contains("efficiency_calibration")) s->fEfficiencyData = EfficiencyDataFromJSON(j["efficiency_calibration"]);
         for (auto &jd : j.value("detectors", json::array()))
         {
             CXSuiteDetector d;
@@ -780,6 +984,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             d.phi      = jd.value("phi_deg", 0.);
             d.distance = jd.value("distance_cm", 0.);
             d.notes    = jd.value("notes", string());
+            if (jd.contains("efficiency")) d.efficiency = EfficiencyFromJSON(jd["efficiency"]);
             s->fDetectors.push_back(d);
         }
         for (auto &jl : j.value("levels", json::array()))
@@ -915,14 +1120,15 @@ bool CXAnalysisSuite::Save(string &error) const
     for (auto &t : fTargets) targets.push_back(ToJSON(t));
     j["targets"] = targets;
     if (!fFluxCalibration.Empty() || !fFluxCalibration.segments.empty()) j["flux_calibration"] = ToJSON(fFluxCalibration);
+    if (!fEfficiencyData.Empty()) j["efficiency_calibration"] = ToJSON(fEfficiencyData);
 
     json dets = json::array();
     for (auto &d : fDetectors)
-        dets.push_back(json{{"name", d.name},
-                            {"theta_deg", d.theta},
-                            {"phi_deg", d.phi},
-                            {"distance_cm", d.distance},
-                            {"notes", d.notes}});
+    {
+        json jd{{"name", d.name}, {"theta_deg", d.theta}, {"phi_deg", d.phi}, {"distance_cm", d.distance}, {"notes", d.notes}};
+        if (!d.efficiency.Empty()) jd["efficiency"] = ToJSON(d.efficiency);
+        dets.push_back(jd);
+    }
     j["detectors"] = dets;
 
     json levels = json::array();
