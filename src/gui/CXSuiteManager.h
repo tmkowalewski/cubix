@@ -182,6 +182,8 @@ class CXSuiteManager : public TGVerticalFrame
     //! Redraws the markers of the pads of a canvas (or of one pad) that have markers drawn before the last change of
     //! the suite or of the marker options: called when a canvas tab or a pad gets the focus
     void RefreshStaleMarkers(TVirtualPad *pad);
+    //! The histogram of a pad was replaced: its markers are redrawn at the next RefreshStaleMarkers
+    void InvalidatePadMarkers(TVirtualPad *pad) { fPadGeneration.erase(pad); }
     //! Called after a histogram is drawn: draws the markers when the automatic mode is on
     void AutoMarkers(TVirtualPad *pad);
     //! A marker was clicked: fits its peak (deferred, the marker is still handling the event)

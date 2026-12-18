@@ -2494,6 +2494,107 @@ void CXMainWindow::SaveSession()
     }
 }
 
+Int_t CXMainWindow::ReplaceHistogramsFromFile(const TString &file_in, Int_t *kept)
+{
+    if (kept)
+        *kept = 0;
+    if (fCanvasTab == nullptr || fListOfCanvases == nullptr)
+        return 0;
+    TString file = file_in;
+    gSystem->ExpandPathName(file);
+    if (!file.BeginsWith("/") && !file.Contains("://"))
+        file = Form("%s/%s", gSystem->WorkingDirectory(), file.Data());
+    TDirectory *sav = gDirectory;
+    std::unique_ptr<TFile> f(TFile::Open(file, "READ"));
+    gDirectory = sav;
+    if (!f || f->IsZombie())
+        return 0;
+
+    Int_t n = 0;
+    for (int itab = 0; itab < fListOfCanvases->GetEntries(); itab++)
+    {
+        auto *c          = dynamic_cast<CXCanvas *>(fListOfCanvases->At(itab));
+        TGTabElement *el = fCanvasTab->GetTabTab(itab);
+        if (c == nullptr || el == nullptr || !IsSessionCanvas(el->GetText()->Data()))
+            continue;
+        Int_t nx, ny;
+        bool changed = false;
+        for (TVirtualPad *pad : SessionPads(c, nx, ny))
+        {
+            // the histograms of the pad that the file has too (same path)
+            std::vector<std::pair<TObjLink *, TH1 *>> swaps;
+            for (TObjLink *lnk = pad->GetListOfPrimitives()->FirstLink(); lnk; lnk = lnk->Next())
+            {
+                auto *h = dynamic_cast<TH1 *>(lnk->GetObject());
+                if (h == nullptr || strcmp(h->GetName(), "hframe") == 0)
+                    continue;
+                TString src, path;
+                if (!GetHistSource(h, src, path) || src == file)
+                    continue;
+                TH1 *nh = f->Get<TH1>(path);
+                if (nh == nullptr || nh->GetDimension() != h->GetDimension())
+                {
+                    delete nh;
+                    if (kept)
+                        (*kept)++;
+                    continue;
+                }
+                nh->SetDirectory(nullptr);
+                SetHistSource(nh, file, path);
+                swaps.emplace_back(lnk, nh);
+            }
+            if (swaps.empty())
+                continue;
+            // the fits of the pad were made on the old histograms
+            if (fHist1DPlayer)
+                fHist1DPlayer->ClearFitsOfPad(pad);
+            for (auto &[lnk, nh] : swaps)
+            {
+                auto *h = static_cast<TH1 *>(lnk->GetObject());
+                // style, axis titles, statistics box and zoom of the old one
+                h->TAttLine::Copy(*nh);
+                h->TAttFill::Copy(*nh);
+                h->TAttMarker::Copy(*nh);
+                nh->SetStats(!h->TestBit(TH1::kNoStats));
+                nh->GetXaxis()->SetTitle(h->GetXaxis()->GetTitle());
+                nh->GetYaxis()->SetTitle(h->GetYaxis()->GetTitle());
+                std::vector<std::pair<TAxis *, TAxis *>> axes = {{h->GetXaxis(), nh->GetXaxis()}};
+                if (h->GetDimension() > 1)
+                    axes.emplace_back(h->GetYaxis(), nh->GetYaxis());
+                for (auto &[o, a] : axes)
+                    if (o->TestBit(TAxis::kAxisRange))
+                        a->SetRangeUser(o->GetBinLowEdge(o->GetFirst()), o->GetBinUpEdge(o->GetLast()));
+                if (h->GetMaximumStored() != -1111)
+                    nh->SetMaximum(h->GetMaximumStored());
+                if (h->GetMinimumStored() != -1111)
+                    nh->SetMinimum(h->GetMinimumStored());
+                if (fHistActionsHist == h)
+                    fHistActionsHist = nullptr;
+                // the old histogram is not deleted: the players and fits may still point to it
+                lnk->SetObject(nh);
+                n++;
+            }
+            if (fSuiteManager)
+                fSuiteManager->InvalidatePadMarkers(pad);
+            pad->Modified();
+            changed = true;
+        }
+        if (changed)
+        {
+            c->Modified();
+            if (c == fCanvas)
+            {
+                // the other tabs redraw their markers when shown (DoTab)
+                if (fSuiteManager)
+                    fSuiteManager->RefreshStaleMarkers(c);
+                c->Update();
+            }
+        }
+    }
+    gDirectory = sav;
+    return n;
+}
+
 Bool_t CXMainWindow::RestoreSession()
 {
     std::ifstream in(SessionFile().Data());

@@ -337,6 +337,11 @@ public:
     void SaveSession();
     //! Reopens the session of SessionFile(): opens the file, recreates the tabs and redraws the histograms
     Bool_t RestoreSession();
+    //! Replaces the histograms drawn in the canvas tabs by those of the same path in another file (a run's file):
+    //! same draw option, zoom and style; the fits of those pads are cleared and their suite markers redrawn.
+    //! Histograms without a source, from that file already, or with no same-path histogram in it are kept.
+    //! Returns how many were replaced (kept: how many had no counterpart)
+    Int_t ReplaceHistogramsFromFile(const TString &file, Int_t *kept = nullptr);
 
     //! Rebuilds the Histogram Actions menu with the context menu of the histogram in the selected pad
     void FillHistActionsMenu();
