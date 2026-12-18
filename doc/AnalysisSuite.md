@@ -136,7 +136,7 @@ Each detector can hold its **full-energy add-back efficiency** ε(E): a fit func
 - **Import for all detectors** imports the same function for every detector of the suite, taking the part of the path named after this detector and replacing it with each detector's name: `B2/absolute_radware_fit` → `C5/absolute_radware_fit`. The window lists which detectors got one and why the others didn't (for example `0D` when the file has no `0D/` folder).
 - **Remove** deletes this detector's efficiency.
 - The text box shows the formula, the parameters, the ranges, where the errors come from and ε at a few energies. **Evaluate** gives ε ± σ at the energy you type, with the warning when it is extrapolated.
-- **Plot** draws ε(E) with its 1σ band and the fitted data range.
+- **Plot** draws ε(E) with its 1σ band from 200 keV to 10 MeV, whatever the function's range or the data's, with the fitted data range marked. The y scale follows the curve, so a wide extrapolated band runs off the top.
 - **OK** keeps the changes of the window, for every detector it changed; **Cancel** forgets them.
 
 The error at an energy E is σ_ε² = gᵀ C g, where g is the gradient of the function in its parameters at E and C the covariance matrix of the fit. For the 70Ge clover array this reproduces the uncertainty bands stored by the efficiency toolkit (`<function>_uncertainty`) to about 1 %.

@@ -275,27 +275,37 @@ TCanvas *CXEfficiency::Draw(const CXDetectorEfficiency &e, const string &title, 
     c->SetTickx();
     c->SetTicky();
 
-    // 1 sigma band
-    const int n = 400;
-    auto *band  = new TGraph(2 * n);
-    auto *line  = new TGraph(n);
+    // the whole function over 200 keV - 10 MeV, whatever its range and the data's, with its 1 sigma band
+    const double lo = 200., hi = 10000.;
+    const int n     = 600;
+    vector<double> xs, vs, es;
     double ymax = 0.;
     for (int i = 0; i < n; i++)
     {
-        double x = e.xmin + (e.xmax - e.xmin) * i / (n - 1.), v, err;
+        double x = lo + (hi - lo) * i / (n - 1.), v, err;
         e.Eval(x, v, err);
-        line->SetPoint(i, x, v);
-        band->SetPoint(i, x, v + err);
-        band->SetPoint(2 * n - 1 - i, x, v - err);
-        ymax = max(ymax, v + err);
+        if (!std::isfinite(v) || !std::isfinite(err)) continue;
+        xs.push_back(x), vs.push_back(v), es.push_back(err);
+        ymax = max(ymax, v); // the scale follows the curve: an extrapolated band may be much wider
     }
+    if (xs.empty()) return nullptr;
+    const int m = xs.size();
+    auto *band  = new TGraph(2 * m);
+    auto *line  = new TGraph(m);
+    for (int i = 0; i < m; i++)
+    {
+        line->SetPoint(i, xs[i], vs[i]);
+        band->SetPoint(i, xs[i], vs[i] + es[i]);
+        band->SetPoint(2 * m - 1 - i, xs[i], vs[i] - es[i]);
+    }
+    ymax *= 1.25;
     band->SetTitle(Form("%s;Energy (keV);Full-energy add-back efficiency", title.c_str()));
     band->SetFillColor(TColor::GetColor(0.75f, 0.85f, 1.f));
     band->SetLineColor(TColor::GetColor(0.75f, 0.85f, 1.f));
     band->Draw("AF");
-    band->GetXaxis()->SetLimits(e.xmin, e.xmax);
+    band->GetXaxis()->SetLimits(lo, hi);
     band->SetMinimum(0.);
-    band->SetMaximum(1.1 * ymax);
+    band->SetMaximum(ymax);
     line->SetLineColor(kAzure + 2);
     line->SetLineWidth(2);
     line->Draw("L");
@@ -310,7 +320,7 @@ TCanvas *CXEfficiency::Draw(const CXDetectorEfficiency &e, const string &title, 
         // the fitted data range: outside it the curve is extrapolated
         for (double x : {e.data_lo, e.data_hi})
         {
-            auto *l = new TLine(x, 0., x, 1.1 * ymax);
+            auto *l = new TLine(x, 0., x, ymax);
             l->SetLineStyle(2);
             l->SetLineColor(kGray + 2);
             l->Draw();
