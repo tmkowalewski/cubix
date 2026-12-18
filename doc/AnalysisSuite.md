@@ -125,6 +125,24 @@ The φ angles will be used by the polarization asymmetries in Phase 2.
 
 A detector that is still used by a fit cannot be deleted.
 
+### Detector efficiency
+
+Each detector can hold its **full-energy add-back efficiency** ε(E): a fit function (TF1) imported from a ROOT file. Right-click a detector and choose **Efficiency…**. The window isn't modal, so its plot stays usable while it is open.
+
+- **File** and **Browse…** choose the ROOT file; **List** lists its TF1 objects, sub-folders included. The window starts with the file the detector's efficiency came from, else the file of another detector's efficiency. It preselects this detector's function, `<detector>/…absolute…` first, e.g. `B2/absolute_radware_fit`.
+- **Import** copies the chosen function as this detector's efficiency: its formula, parameters and errors, and its range. cubix checks that the copy gives the same values as the original. It also reads two objects stored next to the function when the file has them:
+  - `<function>_result`, the `TFitResult` of the fit: its **covariance matrix** gives the errors. Without it, the errors come from the parameter errors alone, without correlations, and the window says so.
+  - `<function>_range`, a `TNamed` whose title holds `data_min_keV=…; data_max_keV=…`: the energy range of the data the function was fitted to. Values outside it are flagged as **extrapolated**.
+- **Import for all detectors** imports the same function for every detector of the suite, taking the part of the path named after this detector and replacing it with each detector's name: `B2/absolute_radware_fit` → `C5/absolute_radware_fit`. The window lists which detectors got one and why the others didn't (for example `0D` when the file has no `0D/` folder).
+- **Remove** deletes this detector's efficiency.
+- The text box shows the formula, the parameters, the ranges, where the errors come from and ε at a few energies. **Evaluate** gives ε ± σ at the energy you type, with the warning when it is extrapolated.
+- **Plot** draws ε(E) with its 1σ band and the fitted data range.
+- **OK** keeps the changes of the window, for every detector it changed; **Cancel** forgets them.
+
+The error at an energy E is σ_ε² = gᵀ C g, where g is the gradient of the function in its parameters at E and C the covariance matrix of the fit. For the 70Ge clover array this reproduces the uncertainty bands stored by the efficiency toolkit (`<function>_uncertainty`) to about 1 %.
+
+A detector with an efficiency shows `(efficiency)` in the tree, and its details show the efficiency's summary. The efficiency is stored in the suite (`suite.json`), so the ROOT file isn't needed afterwards. It isn't used anywhere else yet: efficiency-corrected yields will use it.
+
 ### Detector sums
 
 Right-click a run and choose **Detector sums…** to sum the add-back spectra of any detectors of the suite into new spectra in the run's histogram file. It does what the `CreateCloverSymPairs()` macro (`CAAnalysisMacros.cpp`) does, but for the detectors you choose.
@@ -388,7 +406,7 @@ Fits not attached to any transition or line are listed under **Unassigned fits**
 
 ### Runs and detectors
 
-Right-click for **Edit…** and **Delete**. Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)), and **Detector sums…** ([§4](#detector-sums)). The run's line in the tree and its details show its target.
+Right-click for **Edit…** and **Delete**; a detector's menu also has **Efficiency…** ([§4](#detector-efficiency)). Deleting a run also deletes its fits; the suite asks for confirmation first. **Double-click a run** to open its histogram file in the file list. A run's menu also has **Beam flux…**, **Plot flux** and **Overlay beam flux on the selected pad** ([§12](#12-beam-flux)), and **Detector sums…** ([§4](#detector-sums)). The run's line in the tree and its details show its target.
 
 ---
 
@@ -705,6 +723,7 @@ The beam flux adds a `flux/` folder to each run's histogram file, containing `be
 - `format_version` is 2. `nuclei` lists the nuclei with their `name`, `notes` and mass, stored both in keV (`mass_keV`, the value used) and in u (`mass_u`, for reading). Each level has a `nucleus`.
 - Each level linked to ENSDF has `ensdf_energy_keV` and `ensdf_energy_err_keV`.
 - `known_lines` lists the background lines with their `shown` flag. Each fit has a `peak_type` and a `known_line` id (−1 for none).
+- A detector with an efficiency has an `efficiency` object: `formula`, `par_names`, `params`, `param_errors`, `covariance` (n×n, row major; empty without a `TFitResult`), `range_keV`, `data_range_keV` (0, 0: unknown), `source_file`, `source_object`, `covariance_source`, `imported_at` and `notes`.
 - `flux_calibration` holds the calibration points and segments, with the fitted parameters and covariances, the `reference` detector name, the `reference_efficiency` table and the `absorbers` (each with `thickness_cm` and its `attenuation_lengths`). Each run has a `flux` object with its inputs (including `run_time_s`, `live_fraction`, `shape_use`, `shape_lo_keV`/`shape_hi_keV`, `fit_lo_keV`/`fit_hi_keV`, `shape_err_hist`, `shape_fit_method` and the `shape_fit` results with their band) and results (including `n_gamma_at_target` and `rate_per_s`).
 - `settings.det_sums` holds the detector sums made last (`C1+C5, C3+C7, B2`).
 - `targets` lists the targets with their inputs and last areal-density result ([§13](#13-targets-and-areal-density)). Each run has a `target` id (−1 for none).
@@ -758,6 +777,8 @@ The converted suite is saved as format 2 at once.
 | Targets: diameter, mass, composition, isotopic composition (TkN natural abundances), areal density of an isotope with Bayesian uncertainties; target per run | ✅ |
 | Beam flux corrections: *Beam flux* tree folder, MOLLY efficiency, absorbers target → MOLLY (with CSV import), live fraction, run time from run_info filled in automatically, flux in γ/s | ✅ |
 | Detector sums: add-back spectra of any detectors summed into `det_sums/` of a run's files (one run or all) | ✅ |
+| Detector efficiency: full-energy add-back ε(E) per detector, imported from a TF1 with its fit covariance (one detector or all), plot and values | ✅ |
+| Efficiency fitted from spectra fitted in cubix | Planned |
 | Branching ratios, cross sections and widths, feeding bookkeeping, cross-run view, batch fitting, drawn level scheme, change history | Phase 3 (planned) |
 
 *This document is updated as features are added.*

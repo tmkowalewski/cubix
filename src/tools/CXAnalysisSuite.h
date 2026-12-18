@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "CXSuiteEfficiency.h"
 #include "CXSuiteFlux.h"
 #include "CXSuiteTarget.h"
 
@@ -140,6 +141,7 @@ struct CXSuiteDetector
     double phi      = 0.;  ///< deg, azimuth from +x
     double distance = 0.;  ///< cm, 0 = unknown
     std::string notes;
+    CXDetectorEfficiency efficiency; ///< full-energy add-back efficiency (empty: none)
 };
 
 /// A nucleus of the suite: it has its own level scheme (levels, transitions)

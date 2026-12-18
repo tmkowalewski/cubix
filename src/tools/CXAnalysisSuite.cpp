@@ -51,6 +51,42 @@ namespace
 
     // ------------------------------------------------------------------ JSON conversions
 
+    json ToJSON(const CXDetectorEfficiency &e)
+    {
+        return json{{"formula", e.formula},
+                    {"par_names", e.par_names},
+                    {"params", e.params},
+                    {"param_errors", e.param_errors},
+                    {"covariance", e.covariance},
+                    {"range_keV", {e.xmin, e.xmax}},
+                    {"data_range_keV", {e.data_lo, e.data_hi}},
+                    {"source_file", e.source_file},
+                    {"source_object", e.source_object},
+                    {"covariance_source", e.covariance_source},
+                    {"imported_at", e.imported_at},
+                    {"notes", e.notes}};
+    }
+
+    CXDetectorEfficiency EfficiencyFromJSON(const json &j)
+    {
+        CXDetectorEfficiency e;
+        e.formula      = j.value("formula", string());
+        e.par_names    = j.value("par_names", vector<string>());
+        e.params       = j.value("params", vector<double>());
+        e.param_errors = j.value("param_errors", vector<double>());
+        e.covariance   = j.value("covariance", vector<double>());
+        auto r         = j.value("range_keV", vector<double>{0., 0.});
+        auto d         = j.value("data_range_keV", vector<double>{0., 0.});
+        if (r.size() == 2) e.xmin = r[0], e.xmax = r[1];
+        if (d.size() == 2) e.data_lo = d[0], e.data_hi = d[1];
+        e.source_file       = j.value("source_file", string());
+        e.source_object     = j.value("source_object", string());
+        e.covariance_source = j.value("covariance_source", string());
+        e.imported_at       = j.value("imported_at", string());
+        e.notes             = j.value("notes", string());
+        return e;
+    }
+
     json ToJSON(const CXSuiteTarget &t)
     {
         json elements = json::array();
@@ -780,6 +816,7 @@ CXAnalysisSuite *CXAnalysisSuite::Open(const string &path, string &error)
             d.phi      = jd.value("phi_deg", 0.);
             d.distance = jd.value("distance_cm", 0.);
             d.notes    = jd.value("notes", string());
+            if (jd.contains("efficiency")) d.efficiency = EfficiencyFromJSON(jd["efficiency"]);
             s->fDetectors.push_back(d);
         }
         for (auto &jl : j.value("levels", json::array()))
@@ -918,11 +955,11 @@ bool CXAnalysisSuite::Save(string &error) const
 
     json dets = json::array();
     for (auto &d : fDetectors)
-        dets.push_back(json{{"name", d.name},
-                            {"theta_deg", d.theta},
-                            {"phi_deg", d.phi},
-                            {"distance_cm", d.distance},
-                            {"notes", d.notes}});
+    {
+        json jd{{"name", d.name}, {"theta_deg", d.theta}, {"phi_deg", d.phi}, {"distance_cm", d.distance}, {"notes", d.notes}};
+        if (!d.efficiency.Empty()) jd["efficiency"] = ToJSON(d.efficiency);
+        dets.push_back(jd);
+    }
     j["detectors"] = dets;
 
     json levels = json::array();
